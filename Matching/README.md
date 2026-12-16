@@ -15,20 +15,23 @@ between two surveys (e.g., 2024 and 2025) to identify:
 -   Disappeared boulders
 -   Movement vectors between matched boulders
 
-Matching is **shape-first**: PCA-aligned contour Chamfer similarity dominates
-the score. Volume is a secondary cue; centroid distance is only a weak prior
-inside a large candidate gate (default **200 m**) for storm transport.
+When both DSMs are available, matching is **3D-surface dominant**: each boulder
+is extracted as a height-above-ground 2.5D surface from the DSM, compared with
+rotation-invariant descriptors, then rigidly registered with multi-start yaw
+ICP. A 2D footprint score remains as a secondary term. Without DSMs (or with
+`--no-surface3d`), the legacy shape-first 2D scorer is used.
 
 ## Features
 
--   Shape-first Hungarian assignment (contour Chamfer + weak distance/volume)
--   Optional DSM-based volume estimation and `--min-volume` filter (default recipe: 0.5 m³)
+-   DSM 3D surface matching (plane-fit heights, descriptors, multi-start ICP)
+-   Two-stage shortlist (2D + descriptors → ICP on top-K)
+-   High-tilt ICP solutions are **kept and flagged** (`high_tilt`) for manual review
+-   Optional legacy 2D shape-first Hungarian assignment
 -   Class filter for manual GPKGs (`Class == 0` boulders)
 -   Portable `paths.local.yaml` for machine-specific orthos/DSMs/annotations
--   Overlap dedupe for multi-tile / sliding-window duplicate masks (off by default)
--   DSM-of-Difference (DoD) QC layer for match / appeared / disappeared review
--   GeoJSON outputs + eye-label GUI + verified-dataset export
--   Synthetic test data generation and unit tests
+-   Eye-label GUI with DSM hillshade toggle (`h`) and `--seed-labels`
+-   Benchmark vs confirmed / rejected eye labels
+-   Synthetic unit tests
 
 ## Path configuration
 
@@ -42,10 +45,12 @@ and point orthos/DSMs/annotations at your machine. The usual layout is
 python -c "from matching.paths import load_paths; print(load_paths())"
 ```
 
-Helper for manual 2024↔2025 GT matching:
+Helper for manual 2024↔2025 GT matching **with 3D surfaces** (writes a new outdir,
+leaving older 2D runs untouched):
 
 ``` bash
 ./run_manual_match.sh
+# → segmentation/manual_match_2024_2025_3d/
 ```
 
 ## Installation
@@ -61,7 +66,7 @@ Required:
 -   Before-survey polygon layer (`.gpkg` or `.geojson`)
 -   After-survey polygon layer (`.gpkg` or `.geojson`)
 
-Optional:
+Optional (required for 3D):
 
 -   Before DSM (`.tif`)
 -   After DSM (`.tif`)
@@ -70,10 +75,10 @@ All datasets should use the same projected CRS (**EPSG:25829** at this site).
 
 ## Running the Matcher
 
-### Manual GT ↔ GT (primary recipe)
+### Manual GT ↔ GT with 3D surfaces (primary recipe)
 
-Matches `july14_24.gpkg` ↔ `july14_25.gpkg`, keeps Class=0, volumes ≥ 0.5 m³,
-search radius 200 m, no dedupe:
+Matches `july14_24.gpkg` ↔ `july14_25.gpkg`, Class=0, plane-fit volumes ≥ 0.5 m³,
+search radius 200 m, shortlist K=5:
 
 ``` bash
 ./run_manual_match.sh
@@ -83,13 +88,14 @@ python -m matching.cli \
   --boulder-class-only \
   --min-volume 0.5 \
   --search-radius 200 \
-  --compute-volume \
+  --surface3d \
+  --shortlist-k 5 \
   --no-dedupe \
-  --outdir ../../segmentation/manual_match_2024_2025
+  --outdir ../../segmentation/manual_match_2024_2025_3d
 ```
 
-Outputs land in `segmentation/manual_match_2024_2025/` (`results/`, `predictions/`,
-`match_summary.json`).
+`--surface3d` is the default whenever both DSMs are given; use `--no-surface3d`
+for the legacy 2D scorer. Surfaces are cached under `<outdir>/cache/surfaces_*.npz`.
 
 ### Generic polygon layers
 
@@ -101,77 +107,99 @@ python -m matching.cli \
   --search-radius 200
 ```
 
-With DSM volumes:
-
-``` bash
-python -m matching.cli \
-  --before data/before.gpkg --after data/after.gpkg \
-  --before-dsm data/before_dsm.tif --after-dsm data/after_dsm.tif \
-  --compute-volume --min-volume 0.5 \
-  --outdir data/results
-```
-
-Use `--dedupe` only for overlapping Mask R-CNN detections. When both DSMs are
-provided, a DoD QC folder is written under the outdir (`--no-dod-qc` to skip).
-
 ## Outputs
 
--   `results/matched_boulders.geojson` (includes `before_fid` / `after_fid` when present)
--   `results/appeared_boulders.geojson`
--   `results/disappeared_boulders.geojson`
--   `results/movement_vectors.geojson`
--   `predictions/before_inferred_boulders.geojson` / `after_…` (filtered inputs)
+-   `results/matched_boulders.geojson` — includes `before_fid` / `after_fid`, and
+    when 3D is on: `surface_score`, `icp_rmse_m`, `inlier_frac`, `yaw_deg`,
+    `tilt_deg`, `high_tilt`, `descriptor_sim`, `footprint_score`, `used_3d`,
+    `before_max_height` / `after_max_height`, `rugosity`
+-   `results/high_tilt_matches.geojson` — subset with `high_tilt=True` (review)
+-   `results/appeared_boulders.geojson` / `disappeared_…` / `movement_vectors.geojson`
+-   `predictions/before_inferred_boulders.geojson` / `after_…`
+-   `cache/surfaces_{before,after}.npz`
 -   `match_summary.json`
+
+## 3D surface method
+
+1. **Extract** — windowed DSM read; robust ring plane fit (two-pass LS, trim top
+   20% residuals); heights above plane inside the polygon (negatives → 0);
+   resample to ~6 cm; cap at 2,000 points. `has_surface=False` if coverage < 60%.
+2. **Descriptors** (rotation-invariant) — height hist, slope hist, D2 pairwise
+   distance hist, plus `max_height` / volume / rugosity scalars.
+3. **Stage 1** — 2D footprint + descriptor similarity; keep top `shortlist_k`
+   partners per 2024 boulder.
+4. **Stage 2** — multi-start yaw ICP (PCA ±180° + every 45°); Kabsch/SVD;
+   tilt > 25° is **flagged** (`high_tilt`) and softly down-weighted, not dropped.
+5. **Final score** — `0.55 * surface_score + 0.30 * footprint_2d + 0.15 * distance`
+   (`surface_score = 0.65 * icp_score + 0.35 * descriptor_sim`). Fallback when
+   either side lacks a surface: `0.85 * footprint + 0.15 * distance`.
+
+### Limits
+
+-   Surface is DSM-derived **2.5D** (top + slopes; no undercuts).
+-   Flipped boulders (visible face changes) are not explicitly handled.
+-   ICP tilt above 25° is kept for eye review against ortho + DoD, not rejected.
 
 ## Eye verification → verified dataset
 
-Label proposed matches:
-
 ``` bash
-./run_match_eval.sh --gt-gt
-# or:
 python -m matching.evaluate_matches \
-  --outdir ../../segmentation/manual_match_2024_2025 \
-  --gt-gt
+  --outdir ../../segmentation/manual_match_2024_2025_3d \
+  --gt-gt \
+  --seed-labels \
+    ../../segmentation/manual_match_2024_2025/eval/match_labels.json \
+    ../../segmentation/manual_match_2024_2025/stationary_review/eval/match_labels.json
 ```
 
-Keys: `y` confirm, `x` not a match, `?` unsure, `j` next unlabeled,
-`c` print QGIS extent/centroids, `s` save, `q` save+quit, `n`/`p` navigate.
+`--seed-labels` prefills labels by `(before_fid, after_fid)` so only new/changed
+pairs need review. Seeded records carry `seeded_from`.
 
-Writes:
+Keys (coarse label + reason code stored on each record):
 
--   `<outdir>/eval/match_labels.json`
--   `<outdir>/eval/match_labels.geojson`
+| Key | Label | Reason |
+|-----|-------|--------|
+| `y` | confirmed | same rock (clean outlines) |
+| `3` | confirmed | same rock, but outlines differ / split / shadow cut |
+| `x` | not_match | different rock |
+| `1` | not_match | local twin still in **2025** at the 2024 site |
+| `2` | not_match | local twin still in **2024** at the 2025 site |
+| `8` | not_match | local twins in **both** years (each rock still at its site) |
+| `?` | unsure | could be match; can't confirm (meaningful size) |
+| `4` | unsure | too small / don't care |
+| `5` | unsure | likely not a match |
+| `6` | unsure | dense clutter / can't see |
+| `7` | unsure | possible flip |
 
-Export only confirmed pairs:
+Also: `j` next unlabeled, `h` DSM hillshade, `c` QGIS extent, `s` save,
+`q` save+quit, `n`/`p` navigate, `o` overview zoom.
+
+Status line shows label/reason, 3D metrics when present, and `HIGH_TILT`.
+
+## Benchmark against eye labels
 
 ``` bash
-python -m matching.export_verified \
-  --outdir ../../segmentation/manual_match_2024_2025
+python -m matching.benchmark_labels \
+  --outdir ../../segmentation/manual_match_2024_2025_3d
 ```
 
-Creates `<outdir>/verified/verified_matches.geojson`, `verified_pairs.csv`,
-and `match_labels_confirmed.json`.
+Uses the union of confirmed (~220) and rejected (~90) pairs from the 2D manual
+and stationary-review label DBs. Writes `analysis/benchmark.json` with:
 
-## Matching Method
+-   ROC AUC (Mann-Whitney) for 2D vs 3D pair scores
+-   Confirm rate by score band
+-   Assignment recall of confirmed pairs
+-   How many of the **44 reassignment cases** (far wrong partner vs near twin)
+    now pick the confirmed near partner
 
-Score weights (defaults):
+## Matching Method (legacy 2D)
+
+When `--no-surface3d`:
 
 | Term | Weight | Notes |
 |------|--------|-------|
-| Shape | 0.70 | PCA-aligned contour Chamfer (+ Hausdorff), with a small area log-ratio fold-in |
+| Shape | 0.70 | PCA-aligned contour Chamfer (+ area fold-in) |
 | Volume | 0.20 | DSM log-ratio; 0.5 if missing |
-| Distance | 0.10 | Soft prior inside `search_radius` (default 200 m) |
-
-Candidates are pairs with centroid distance ≤ `search_radius`. Global optimal
-assignment uses the Hungarian algorithm on cost = `1 − score`.
-
-## Detection inference matching (secondary)
-
-``` bash
-./run_training_run_match.sh                 # inference + match + screenshots
-./run_training_run_match.sh --gui-only      # browse existing results
-```
+| Distance | 0.10 | Soft prior inside `search_radius` |
 
 ## Testing
 
@@ -179,10 +207,12 @@ assignment uses the Hungarian algorithm on cost = `1 − score`.
 pytest matching_tests/ -v
 ```
 
+Includes synthetic DSM tests for plane fit, ICP yaw recovery, relief
+discrimination, nodata fallback, and a 3D end-to-end matcher case.
+
 ## Future Improvements
 
 -   Staged search radii (50 → 100 → 200 m) for speed
--   Flip-aware matching using volume / 3D cues
+-   Flip-aware matching
+-   Short-radius stationary pre-pass / unmatched allowance
 -   Confidence-weighted matching
--   Integration with BoulderCalc MATLAB volume utilities
--   Feed DoD source–sink pairs back into the matcher score

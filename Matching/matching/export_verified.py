@@ -73,6 +73,7 @@ def export_verified(outdir: Path, labels_json: Path | None = None) -> Path:
                 "after_area": rec.get("after_area"),
                 "before_volume": rec.get("before_volume"),
                 "after_volume": rec.get("after_volume"),
+                "reason": rec.get("reason"),
                 "labeled_at": rec.get("labeled_at"),
                 "note": rec.get("note") or "",
             }

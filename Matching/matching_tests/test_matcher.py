@@ -43,8 +43,9 @@ def make_triangle(cx, cy, size=2.0):
 class FakeSurvey:
     """Minimal stand-in for BoulderSurvey -- just needs a .polygons attribute."""
 
-    def __init__(self, polygons):
+    def __init__(self, polygons, surfaces=None):
         self.polygons = polygons
+        self.surfaces = surfaces or {}
 
 
 def gdf_from_boulders(boulders, crs="EPSG:32633"):
@@ -306,3 +307,80 @@ def test_volume_missing_falls_back_to_neutral_score():
 
     assert len(result["matches"]) == 1
     assert not np.isnan(result["matches"].iloc[0]["match_score"])
+
+
+def test_surface3d_prefers_matching_relief_over_identical_footprint():
+    """Identical 2D outlines: only the surface-matched candidate should win."""
+    from matching.surface3d import SurfaceRecord, compute_descriptors
+
+    # Same square footprints; candidate 0 has wrong relief, candidate 1 matches
+    before = gdf_from_boulders(
+        [{"cx": 0, "cy": 0, "size": 1.5, "volume": 1.0}]
+    )
+    after = gdf_from_boulders(
+        [
+            {"cx": 1.0, "cy": 0, "size": 1.5, "volume": 1.0},
+            {"cx": 5.0, "cy": 0, "size": 1.5, "volume": 1.0},
+        ]
+    )
+    before["source_fid"] = [10]
+    after["source_fid"] = [20, 21]
+
+    rng = np.random.default_rng(0)
+
+    def _pts(seed, bump=True):
+        r = np.random.default_rng(seed)
+        xy = r.uniform(-0.6, 0.6, size=(400, 2))
+        z = 0.4 * np.exp(-(xy[:, 0] ** 2 + xy[:, 1] ** 2) * 3)
+        if bump:
+            z = z + 0.3 * np.exp(-((xy[:, 0] - 0.3) ** 2 + xy[:, 1] ** 2) * 20)
+        return np.column_stack([xy, np.maximum(z, 0.0)])
+
+    def _rec(pts):
+        hg = np.full((10, 10), np.nan)
+        rec = SurfaceRecord(
+            points=pts,
+            height_grid=hg,
+            grid_res=0.05,
+            volume=float(pts[:, 2].sum() * 0.01),
+            max_height=float(pts[:, 2].max()),
+            mean_height=float(pts[:, 2].mean()),
+            surface_area_3d=2.0,
+            rugosity=1.2,
+            has_surface=True,
+            coverage=1.0,
+            centroid_xy=(0.0, 0.0),
+        )
+        rec.descriptors = compute_descriptors(rec, rng=rng)
+        return rec
+
+    src_pts = _pts(1, bump=True)
+    before_surfaces = {10: _rec(src_pts)}
+    after_surfaces = {
+        20: _rec(_pts(2, bump=False)),  # wrong relief
+        21: _rec(_pts(1, bump=True).copy()),  # twin
+    }
+
+    matcher = BoulderMatcher(
+        FakeSurvey(before, surfaces=before_surfaces),
+        FakeSurvey(after, surfaces=after_surfaces),
+        search_radius=20.0,
+        min_score=0.40,
+        use_surface3d=True,
+        shortlist_k=5,
+    )
+    result = matcher.match()
+    assert len(result["matches"]) == 1
+    assert int(result["matches"].iloc[0]["after_fid"]) == 21
+    assert bool(result["matches"].iloc[0]["used_3d"]) is True
+
+
+def test_use_surface3d_false_keeps_2d_behaviour():
+    before = gdf_from_boulders([{"cx": 0, "cy": 0, "volume": 2.0}])
+    after = gdf_from_boulders([{"cx": 0.2, "cy": 0.1, "volume": 2.1}])
+    matcher = BoulderMatcher(
+        FakeSurvey(before), FakeSurvey(after), search_radius=5.0, use_surface3d=False
+    )
+    result = matcher.match()
+    assert len(result["matches"]) == 1
+    assert "used_3d" not in result["matches"].columns

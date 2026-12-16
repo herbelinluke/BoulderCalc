@@ -65,6 +65,83 @@ def load_inputs(
     return before, after
 
 
+def hillshade(
+    elev: np.ndarray,
+    res: float = 1.0,
+    azimuth_deg: float = 315.0,
+    altitude_deg: float = 45.0,
+) -> np.ndarray:
+    """Compute a hillshade (0–1 float) from a 2D elevation array."""
+    elev = elev.astype(np.float64)
+    gy, gx = np.gradient(elev, res)
+    slope = np.arctan(np.sqrt(gx * gx + gy * gy))
+    aspect = np.arctan2(-gx, gy)
+    az = np.radians(azimuth_deg)
+    alt = np.radians(altitude_deg)
+    shaded = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(
+        az - aspect
+    )
+    return np.clip(shaded, 0.0, 1.0).astype(np.float32)
+
+
+def _window_hillshade(
+    path: str | Path, bounds, max_size: int = 800
+) -> tuple[np.ndarray, tuple]:
+    """Return (H,W,3) uint8 DSM hillshade and extent."""
+    if rasterio is None:
+        raise RuntimeError("rasterio is required for DSM hillshade")
+
+    with rasterio.open(path) as src:
+        left, bottom, right, top = bounds
+        window = from_bounds(left, bottom, right, top, transform=src.transform)
+        window = window.round_offsets().round_lengths()
+        if window.width <= 0 or window.height <= 0:
+            raise ValueError("empty window")
+
+        scale = max(window.width, window.height) / max_size
+        if scale < 1:
+            scale = 1.0
+        out_h = max(1, int(window.height / scale))
+        out_w = max(1, int(window.width / scale))
+
+        data = src.read(
+            1,
+            window=window,
+            out_shape=(out_h, out_w),
+            resampling=Resampling.bilinear,
+            boundless=True,
+            fill_value=src.nodata if src.nodata is not None else -32767,
+        ).astype(np.float32)
+        nodata = src.nodata
+        valid = np.isfinite(data)
+        if nodata is not None:
+            valid &= data != nodata
+        valid &= data != -32767
+        valid &= data != -9999
+
+        transform = src.window_transform(window)
+        transform = transform * transform.scale(
+            window.width / out_w, window.height / out_h
+        )
+        extent = (
+            transform.c,
+            transform.c + transform.a * out_w,
+            transform.f + transform.e * out_h,
+            transform.f,
+        )
+        res = float(abs(transform.a))
+
+        filled = data.copy()
+        if valid.any():
+            filled[~valid] = float(np.nanmedian(data[valid]))
+        else:
+            filled[:] = 0.0
+        shade = hillshade(filled, res=res)
+        shade[~valid] = 0.0
+        rgb = np.stack([shade, shade, shade], axis=-1)
+        return (rgb * 255).astype(np.uint8), extent
+
+
 def _window_rgb(path: str | Path, bounds, max_size: int = 800) -> tuple[np.ndarray, tuple]:
     """Return (H,W,3) uint8 preview and extent (left, right, bottom, top)."""
     if rasterio is None:
@@ -276,11 +353,15 @@ def _draw_panel(
     before_geom=None,
     after_geom=None,
     draw_vector: bool = False,
+    use_hillshade: bool = False,
 ):
     shown = False
     if raster and Path(raster).exists() and bounds is not None:
         try:
-            rgb, extent = _window_rgb(raster, bounds)
+            if use_hillshade:
+                rgb, extent = _window_hillshade(raster, bounds)
+            else:
+                rgb, extent = _window_rgb(raster, bounds)
             ax.imshow(rgb, extent=extent, origin="upper")
             shown = True
         except Exception as exc:  # noqa: BLE001
@@ -329,13 +410,31 @@ def plot_match_detail(
     pair_tiles: list[tuple[str, str]] | None = None,
     axes=None,
     draw_vector: bool = True,
+    use_hillshade: bool = False,
+    before_dsm: Path | None = None,
+    after_dsm: Path | None = None,
+    show_suptitle: bool = True,
 ):
-    """Plot one match. Default is side-by-side 2024 | 2025 panels."""
+    """Plot one match. Default is side-by-side 2024 | 2025 panels.
+
+    When ``use_hillshade`` is True and DSM paths are given, detail panels
+    show DSM hillshade instead of the orthomosaic.
+
+    Set ``show_suptitle=False`` when the host figure already has a status
+    strip (e.g. evaluate_matches) so titles don't stack/overlap.
+    """
     before_geom, after_geom = _match_pair_geoms(match_row, before, after)
     bounds = _match_bounds(before_geom, after_geom, pad_m)
-    before_raster, after_raster = _pick_pair_rasters(
-        bounds, before_raster, after_raster, pair_tiles
-    )
+
+    if use_hillshade and before_dsm and after_dsm:
+        before_view = before_dsm
+        after_view = after_dsm
+        hs = True
+    else:
+        before_view, after_view = _pick_pair_rasters(
+            bounds, before_raster, after_raster, pair_tiles
+        )
+        hs = False
 
     score = match_row.get("match_score", np.nan)
     dist = match_row.get("distance_m", np.nan)
@@ -361,10 +460,11 @@ def plot_match_detail(
     ):
         vol_bit += f"  Δ={v_after - v_before:+.2f} m³"
 
+    mode_bit = "hillshade" if hs else "ortho"
     subtitle = (
         f"before={match_row.get('before_id')} → after={match_row.get('after_id')}  "
         f"score={score:.3f}  dist={dist:.2f}m  |  {vol_bit}  "
-        f"area={_fmt(a_before, ' m²')} → {_fmt(a_after, ' m²')}"
+        f"area={_fmt(a_before, ' m²')} → {_fmt(a_after, ' m²')}  [{mode_bit}]"
     )
 
     if side_by_side:
@@ -374,27 +474,34 @@ def plot_match_detail(
             fig = axes[0].figure
         _draw_panel(
             axes[0],
-            before_raster,
+            before_view,
             before_geom,
             bounds,
             COLORS["before"],
-            f"2024 (before)  V={_fmt(v_before, ' m³')}  A={_fmt(a_before, ' m²')}",
+            f"2024 (before)  V={_fmt(v_before, ' m³')}  A={_fmt(a_before, ' m²')}"
+            + ("  hillshade" if hs else ""),
             before_geom=before_geom,
             after_geom=after_geom,
             draw_vector=draw_vector,
+            use_hillshade=hs,
         )
         _draw_panel(
             axes[1],
-            after_raster,
+            after_view,
             after_geom,
             bounds,
             COLORS["after"],
-            f"2025 (after)  V={_fmt(v_after, ' m³')}  A={_fmt(a_after, ' m²')}",
+            f"2025 (after)  V={_fmt(v_after, ' m³')}  A={_fmt(a_after, ' m²')}"
+            + ("  hillshade" if hs else ""),
             before_geom=before_geom,
             after_geom=after_geom,
             draw_vector=draw_vector,
+            use_hillshade=hs,
         )
-        fig.suptitle(subtitle, fontsize=11)
+        if show_suptitle:
+            fig.suptitle(subtitle, fontsize=11)
+        elif getattr(fig, "_suptitle", None) is not None:
+            fig._suptitle.set_visible(False)
         return axes
 
     # Legacy single-panel overlay
@@ -498,6 +605,8 @@ def run_gui(
     after: gpd.GeoDataFrame | None = None,
     before_raster: Path | None = None,
     after_raster: Path | None = None,
+    before_dsm: Path | None = None,
+    after_dsm: Path | None = None,
     pad_m: float = 8.0,
     side_by_side: bool = True,
     pair_tiles: list[tuple[str, str]] | None = None,
@@ -511,7 +620,7 @@ def run_gui(
         plt.show()
         return
 
-    state = {"idx": 0, "overview_zoomed": True}
+    state = {"idx": 0, "overview_zoomed": True, "hillshade": False}
 
     if side_by_side:
         fig = plt.figure(figsize=(16, 7))
@@ -607,13 +716,18 @@ def run_gui(
                 after=after,
                 before_raster=before_raster,
                 after_raster=after_raster,
+                before_dsm=before_dsm,
+                after_dsm=after_dsm,
                 pad_m=pad_m,
                 side_by_side=True,
                 pair_tiles=pair_tiles,
                 axes=detail_axes,
                 draw_vector=True,
+                use_hillshade=state["hillshade"],
             )
-            detail_axes[1].set_xlabel(f"Match {state['idx'] + 1} / {len(matches)}")
+            detail_axes[1].set_xlabel(
+                f"Match {state['idx'] + 1} / {len(matches)}  |  h=hillshade"
+            )
         else:
             ax_detail.cla()
             plot_match_detail(
@@ -622,10 +736,13 @@ def run_gui(
                 after=after,
                 before_raster=before_raster,
                 after_raster=after_raster,
+                before_dsm=before_dsm,
+                after_dsm=after_dsm,
                 pad_m=pad_m,
                 side_by_side=False,
                 ax=ax_detail,
                 draw_vector=True,
+                use_hillshade=state["hillshade"],
             )
             ax_detail.set_xlabel(f"Match {state['idx'] + 1} / {len(matches)}")
 
@@ -642,12 +759,18 @@ def run_gui(
         elif event.key in ("o", "O"):
             state["overview_zoomed"] = not state["overview_zoomed"]
             redraw()
+        elif event.key in ("h", "H"):
+            if before_dsm and after_dsm:
+                state["hillshade"] = not state["hillshade"]
+                redraw()
+            else:
+                print("No DSM paths — cannot toggle hillshade.")
 
     fig.canvas.mpl_connect("key_press_event", on_key)
     redraw()
     print(
-        "GUI keys: n/→ next, p/← previous, o toggle overview zoom "
-        "(starts zoomed on current boulder pair)"
+        "GUI keys: n/→ next, p/← previous, o toggle overview zoom, "
+        "h toggle DSM hillshade"
     )
     plt.show()
 
@@ -660,7 +783,12 @@ def main():
     parser.add_argument("--after", type=Path, default=None, help="After polygons (for outlines)")
     parser.add_argument("--before-ortho", type=Path, default=None)
     parser.add_argument("--after-ortho", type=Path, default=None)
-    parser.add_argument("--before-dsm", type=Path, default=None, help="Fallback single-band preview")
+    parser.add_argument(
+        "--before-dsm",
+        type=Path,
+        default=None,
+        help="Before DSM (hillshade toggle with h; also fallback preview)",
+    )
     parser.add_argument("--after-dsm", type=Path, default=None)
     parser.add_argument("--max-matches", type=int, default=40)
     parser.add_argument("--pad-m", type=float, default=8.0)
@@ -721,6 +849,8 @@ def main():
             after=after,
             before_raster=before_raster,
             after_raster=after_raster,
+            before_dsm=args.before_dsm,
+            after_dsm=args.after_dsm,
             pad_m=args.pad_m,
             side_by_side=side_by_side,
             pair_tiles=pair_tiles,

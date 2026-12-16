@@ -19,7 +19,8 @@ from .survey import (
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Match boulder polygons between two surveys (shape-first)."
+        description="Match boulder polygons between two surveys "
+        "(2D footprint + optional DSM 3D surface)."
     )
 
     parser.add_argument("--before", default=None, help="Before survey polygon file")
@@ -39,7 +40,28 @@ def main():
         help="Candidate centroid gate in meters (default 200)",
     )
     parser.add_argument("--min-score", type=float, default=0.55)
-    parser.add_argument("--compute-volume", action="store_true")
+    parser.add_argument(
+        "--compute-volume",
+        action="store_true",
+        help="Compute DSM volumes (legacy ring-median unless --surface3d)",
+    )
+    parser.add_argument(
+        "--surface3d",
+        action="store_true",
+        default=None,
+        help="Enable DSM 3D surface matching (default on when both DSMs given)",
+    )
+    parser.add_argument(
+        "--no-surface3d",
+        action="store_true",
+        help="Disable 3D surface matching (2D footprint only)",
+    )
+    parser.add_argument(
+        "--shortlist-k",
+        type=int,
+        default=5,
+        help="Top-K after candidates per before boulder for ICP (default 5)",
+    )
     parser.add_argument(
         "--min-volume",
         type=float,
@@ -110,12 +132,19 @@ def main():
     if not args.before or not args.after:
         raise SystemExit("Need --before/--after or --use-path-config with annotations set")
 
+    # Default: surface3d on when both DSMs present, unless --no-surface3d
+    if args.no_surface3d:
+        use_surface3d = False
+    elif args.surface3d:
+        use_surface3d = True
+    else:
+        use_surface3d = bool(args.before_dsm and args.after_dsm)
+
     outdir = Path(args.outdir)
-    # CLI historically wrote GeoJSON into outdir root; also write results/ for
-    # evaluate_matches / visualize which expect <outdir>/results/.
     results_dir = outdir / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     outdir.mkdir(parents=True, exist_ok=True)
+    cache_dir = outdir / "cache"
 
     before = BoulderSurvey(
         name="before",
@@ -162,24 +191,30 @@ def main():
         before.polygons.to_file(outdir / "before_deduped.geojson", driver="GeoJSON")
         after.polygons.to_file(outdir / "after_deduped.geojson", driver="GeoJSON")
 
-    if args.compute_volume:
+    # Area prefilter before expensive DSM work
+    if (args.compute_volume or use_surface3d) and args.min_volume is not None and args.min_area_fallback is not None:
+        n_b, n_a = len(before.polygons), len(after.polygons)
+        before.polygons = before.polygons[
+            before.polygons.geometry.area >= args.min_area_fallback
+        ].reset_index(drop=True)
+        after.polygons = after.polygons[
+            after.polygons.geometry.area >= args.min_area_fallback
+        ].reset_index(drop=True)
+        print(
+            f"Prefilter area ≥ {args.min_area_fallback} m²: "
+            f"before {n_b} → {len(before.polygons)}, "
+            f"after {n_a} → {len(after.polygons)}"
+        )
+
+    if use_surface3d:
+        if not args.before_dsm or not args.after_dsm:
+            raise SystemExit("--surface3d requires --before-dsm and --after-dsm")
+        before.compute_surfaces(cache_dir=cache_dir)
+        after.compute_surfaces(cache_dir=cache_dir)
+    elif args.compute_volume:
         if not args.before_dsm or not args.after_dsm:
             raise SystemExit("--compute-volume requires --before-dsm and --after-dsm")
-        # Cheap prefilter: tiny plan area cannot yield ≥ min_volume for typical heights.
-        if args.min_volume is not None and args.min_area_fallback is not None:
-            n_b, n_a = len(before.polygons), len(after.polygons)
-            before.polygons = before.polygons[
-                before.polygons.geometry.area >= args.min_area_fallback
-            ].reset_index(drop=True)
-            after.polygons = after.polygons[
-                after.polygons.geometry.area >= args.min_area_fallback
-            ].reset_index(drop=True)
-            print(
-                f"Prefilter area ≥ {args.min_area_fallback} m² before volume: "
-                f"before {n_b} → {len(before.polygons)}, "
-                f"after {n_a} → {len(after.polygons)}"
-            )
-        print("Computing DSM volumes (this can take a while) …")
+        print("Computing DSM volumes (legacy ring-median) …")
         before.compute_volume()
         after.compute_volume()
 
@@ -195,6 +230,21 @@ def main():
             min_volume=args.min_volume,
             min_area_fallback=args.min_area_fallback,
         )
+        # Keep surface dict in sync with filtered polygons
+        if before.surfaces:
+            keep = set(
+                int(f)
+                for f in before.polygons["source_fid"]
+                if f == f  # not NaN
+            )
+            before.surfaces = {k: v for k, v in before.surfaces.items() if k in keep}
+        if after.surfaces:
+            keep = set(
+                int(f)
+                for f in after.polygons["source_fid"]
+                if f == f
+            )
+            after.surfaces = {k: v for k, v in after.surfaces.items() if k in keep}
         print(
             f"Min volume {args.min_volume} m³ "
             f"(area fallback {args.min_area_fallback} m²): "
@@ -205,14 +255,21 @@ def main():
     # Persist filtered inputs for the eval GUI.
     pred_dir = outdir / "predictions"
     pred_dir.mkdir(parents=True, exist_ok=True)
-    before.polygons.to_file(pred_dir / "before_inferred_boulders.geojson", driver="GeoJSON")
-    after.polygons.to_file(pred_dir / "after_inferred_boulders.geojson", driver="GeoJSON")
+    # Drop non-JSON-serializable object columns before write
+    for survey, name in ((before, "before"), (after, "after")):
+        gdf = survey.polygons.copy()
+        drop = [c for c in gdf.columns if c == "shape_sig"]
+        if drop:
+            gdf = gdf.drop(columns=drop)
+        gdf.to_file(pred_dir / f"{name}_inferred_boulders.geojson", driver="GeoJSON")
 
     matcher = BoulderMatcher(
         before=before,
         after=after,
         search_radius=args.search_radius,
         min_score=args.min_score,
+        use_surface3d=use_surface3d,
+        shortlist_k=args.shortlist_k,
     )
 
     results = matcher.match()
@@ -223,14 +280,20 @@ def main():
         ("disappeared_boulders.geojson", "disappeared"),
         ("movement_vectors.geojson", "vectors"),
     ):
-        # Drop non-serializable columns if any slipped through.
         gdf = results[key]
         drop_cols = [c for c in gdf.columns if c == "shape_sig"]
         if drop_cols:
             gdf = gdf.drop(columns=drop_cols)
         gdf.to_file(results_dir / name, driver="GeoJSON")
-        # Also copy to outdir root for backward compatibility.
         shutil.copy2(results_dir / name, outdir / name)
+
+    # High-tilt review layer (kept for manual DoD/ortho inspection)
+    matches = results["matches"]
+    if use_surface3d and len(matches) and "high_tilt" in matches.columns:
+        ht = matches[matches["high_tilt"] == True]  # noqa: E712
+        if len(ht):
+            ht.to_file(results_dir / "high_tilt_matches.geojson", driver="GeoJSON")
+            print(f"High-tilt matches (review): {len(ht)}")
 
     summary = {
         "before": str(Path(args.before).resolve()),
@@ -241,13 +304,20 @@ def main():
         "min_score": args.min_score,
         "min_volume": args.min_volume,
         "boulder_class_only": args.boulder_class_only,
+        "use_surface3d": use_surface3d,
+        "shortlist_k": args.shortlist_k if use_surface3d else None,
         "n_before": len(before.polygons),
         "n_after": len(after.polygons),
         "n_matches": len(results["matches"]),
         "n_appeared": len(results["appeared"]),
         "n_disappeared": len(results["disappeared"]),
+        "n_high_tilt": int(matches["high_tilt"].sum())
+        if use_surface3d and len(matches) and "high_tilt" in matches.columns
+        else 0,
         "weights": matcher.weights,
-        "mode": "manual_gt_gt" if args.use_path_config or args.boulder_class_only else "generic",
+        "mode": "manual_gt_gt_3d"
+        if use_surface3d
+        else ("manual_gt_gt" if args.use_path_config or args.boulder_class_only else "generic"),
     }
     (outdir / "match_summary.json").write_text(json.dumps(summary, indent=2))
 
@@ -255,6 +325,7 @@ def main():
     print(f"Appeared: {len(results['appeared'])}")
     print(f"Disappeared: {len(results['disappeared'])}")
     print(f"Movement vectors: {len(results['vectors'])}")
+    print(f"3D surface matching: {use_surface3d}")
     print(f"Wrote results to {results_dir}")
 
     if args.dod_qc and args.before_dsm and args.after_dsm:

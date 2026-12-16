@@ -9,6 +9,11 @@ import numpy as np
 import pandas as pd
 
 from .attributes import compute_basic_attributes, estimate_volume_from_dsm
+from .surface3d import (
+    extract_surfaces_for_gdf,
+    load_surface_cache,
+    save_surface_cache,
+)
 
 
 def load_polygons(polygon_path: str | Path, target_crs: str | None = "EPSG:25829"):
@@ -43,18 +48,15 @@ def filter_boulder_class(gdf, class_value: int = 0, class_column: str = "Class")
     july14_25 uses int).
     """
     if class_column not in gdf.columns:
-        # Case-insensitive fallback
         matches = [c for c in gdf.columns if c.lower() == class_column.lower()]
         if not matches:
             return gdf
         class_column = matches[0]
 
     series = gdf[class_column]
-    # Prefer numeric compare; fall back to string equality for object columns.
     numeric = pd.to_numeric(series, errors="coerce")
     if numeric.notna().any():
         mask = numeric == class_value
-        # Also keep exact string matches when numeric parse failed for some rows
         mask = mask | (series.astype(str) == str(class_value))
     else:
         mask = series.astype(str) == str(class_value)
@@ -98,12 +100,15 @@ class BoulderSurvey:
         self.polygon_path = polygon_path
         self.dsm_path = dsm_path
         self.polygons = load_polygons(polygon_path)
+        # fid -> SurfaceRecord (filled by compute_surfaces)
+        self.surfaces: dict[int, object] = {}
 
     def compute_attributes(self):
         self.polygons = compute_basic_attributes(self.polygons)
         return self
 
     def compute_volume(self, buffer_distance: float = 0.5):
+        """Legacy ring-median volume (prefer compute_surfaces when doing 3D)."""
         if self.dsm_path is None:
             raise ValueError(f"No DSM path provided for {self.name}")
 
@@ -113,3 +118,98 @@ class BoulderSurvey:
             buffer_distance=buffer_distance,
         )
         return self
+
+    def compute_surfaces(
+        self,
+        cache_dir: str | Path | None = None,
+        ring_m: float = 0.5,
+        grid_m: float = 0.06,
+        force: bool = False,
+    ):
+        """
+        Extract DSM height-above-ground surfaces for every polygon.
+
+        Fills ``volume``, ``max_height``, ``mean_height``, ``rugosity``,
+        ``has_surface``, and ``coverage`` columns, and populates
+        ``self.surfaces`` keyed by ``source_fid``.
+
+        When ``cache_dir`` is set, results are cached to
+        ``{cache_dir}/surfaces_{name}.npz`` and reused on subsequent runs.
+        """
+        if self.dsm_path is None:
+            raise ValueError(f"No DSM path provided for {self.name}")
+
+        cache_path = None
+        if cache_dir is not None:
+            cache_path = Path(cache_dir) / f"surfaces_{self.name}.npz"
+
+        fids = [
+            int(f) if pd.notna(f) else i
+            for i, f in enumerate(
+                self.polygons["source_fid"]
+                if "source_fid" in self.polygons.columns
+                else range(len(self.polygons))
+            )
+        ]
+
+        if cache_path is not None and cache_path.exists() and not force:
+            print(f"Loading surface cache: {cache_path}", flush=True)
+            cached = load_surface_cache(cache_path)
+            # Keep only fids still present; re-extract any missing
+            missing_idx = [i for i, fid in enumerate(fids) if fid not in cached]
+            if not missing_idx:
+                self.surfaces = {fid: cached[fid] for fid in fids if fid in cached}
+                self._apply_surface_columns(fids)
+                return self
+            print(
+                f"  cache hit {len(fids) - len(missing_idx)}/{len(fids)}; "
+                f"extracting {len(missing_idx)} missing …",
+                flush=True,
+            )
+
+        print(f"Extracting DSM surfaces for {self.name} ({len(self.polygons)} polygons) …")
+        records = extract_surfaces_for_gdf(
+            self.polygons,
+            self.dsm_path,
+            ring_m=ring_m,
+            grid_m=grid_m,
+            progress=True,
+        )
+        self.surfaces = {fid: rec for fid, rec in zip(fids, records)}
+
+        if cache_path is not None:
+            print(f"Writing surface cache: {cache_path}", flush=True)
+            save_surface_cache(cache_path, records, fids)
+
+        self._apply_surface_columns(fids)
+        n_ok = sum(1 for r in records if r.has_surface)
+        print(f"  surfaces OK: {n_ok}/{len(records)}", flush=True)
+        return self
+
+    def _apply_surface_columns(self, fids: list[int]):
+        """Copy surface scalars onto the polygons GeoDataFrame."""
+        volumes, max_h, mean_h, rug, has, cov = [], [], [], [], [], []
+        for fid in fids:
+            rec = self.surfaces.get(fid)
+            if rec is None:
+                volumes.append(np.nan)
+                max_h.append(np.nan)
+                mean_h.append(np.nan)
+                rug.append(np.nan)
+                has.append(False)
+                cov.append(0.0)
+                continue
+            volumes.append(rec.volume)
+            max_h.append(rec.max_height)
+            mean_h.append(rec.mean_height)
+            rug.append(rec.rugosity)
+            has.append(bool(rec.has_surface))
+            cov.append(rec.coverage)
+
+        self.polygons = self.polygons.copy()
+        self.polygons["volume"] = volumes
+        self.polygons["max_height"] = max_h
+        self.polygons["mean_height"] = mean_h
+        self.polygons["rugosity"] = rug
+        self.polygons["has_surface"] = has
+        self.polygons["coverage"] = cov

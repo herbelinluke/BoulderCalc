@@ -1,7 +1,8 @@
 """Interactive labeling UI for building a matcher evaluation dataset.
 
 Flip through matches (same layout as ``visualize.run_gui``), label each
-as a confirmed match / not-a-match / unsure, and append records to a JSON file.
+with a coarse class (confirmed / not_match / unsure) plus an optional
+``reason`` code, and append records to a JSON file.
 
 Each record stores centroids, bbox, WKT polygons, matcher score, and GPKG
 ``before_fid`` / ``after_fid`` when matching manual annotations (GT↔GT).
@@ -19,11 +20,20 @@ Then export confirmed pairs:
 Keys:
   n / →     next match
   p / ←     previous match
-  y         label CONFIRMED MATCH
-  x         label NOT A MATCH
-  ? / u     label UNSURE
+  y         confirmed — same rock (clean outlines)
+  3         confirmed — same rock, but outlines differ / split / shadow cut
+  x         not_match — different rock (generic)
+  1         not_match — local twin still in 2025 at the 2024 site
+  2         not_match — local twin still in 2024 at the 2025 site
+  8         not_match — local twins in BOTH years (each rock still at its site)
+  ? / u     unsure — could be a match, can't confirm (meaningful size)
+  4         unsure — too small / don't care
+  5         unsure — likely not a match
+  6         unsure — dense clutter / can't see well
+  7         unsure — possible flip
   backspace clear label for current match
   o         toggle overview zoom
+  h         toggle DSM hillshade (vs orthomosaic)
   j         jump to next unlabeled
   c         print QGIS-friendly extent / centroids to terminal
   s / Ctrl+s save JSON (+ companion GeoJSON for QGIS)
@@ -60,11 +70,122 @@ LABEL_NOT = "not_match"
 LABEL_UNSURE = "unsure"
 VALID_LABELS = {LABEL_CONFIRMED, LABEL_NOT, LABEL_UNSURE}
 
+# Fine-grained reasons. Coarse ``label`` stays confirmed/not/unsure for
+# benchmark + export compatibility; ``reason`` distinguishes why.
+REASON_SAME_ROCK = "same_rock"
+REASON_SEG_MISMATCH = "seg_mismatch"  # same rock; year outlines differ
+REASON_DIFFERENT_ROCK = "different_rock"
+REASON_LOCAL_TWIN_2025 = "local_twin_2025"  # 2024 site still occupied in 2025
+REASON_LOCAL_TWIN_2024 = "local_twin_2024"  # 2025 rock still visible in 2024
+REASON_LOCAL_TWIN_BOTH = "local_twin_both"  # both rocks look stationary locally
+REASON_AMBIGUOUS = "ambiguous"  # could be match; meaningful size
+REASON_TOO_SMALL = "too_small"
+REASON_LIKELY_NOT = "likely_not"
+REASON_CLUTTER = "clutter"
+REASON_POSSIBLE_FLIP = "possible_flip"
+
+REASON_META: dict[str, dict] = {
+    REASON_SAME_ROCK: {
+        "label": LABEL_CONFIRMED,
+        "short": "same rock",
+        "key": "y",
+    },
+    REASON_SEG_MISMATCH: {
+        "label": LABEL_CONFIRMED,
+        "short": "same rock; outlines differ / split / shadow cut",
+        "key": "3",
+    },
+    REASON_DIFFERENT_ROCK: {
+        "label": LABEL_NOT,
+        "short": "different rock",
+        "key": "x",
+    },
+    REASON_LOCAL_TWIN_2025: {
+        "label": LABEL_NOT,
+        "short": "local twin in 2025 (old site still occupied)",
+        "key": "1",
+    },
+    REASON_LOCAL_TWIN_2024: {
+        "label": LABEL_NOT,
+        "short": "local twin in 2024 (2025 rock seen in 2024)",
+        "key": "2",
+    },
+    REASON_LOCAL_TWIN_BOTH: {
+        "label": LABEL_NOT,
+        "short": "local twins in both years (each rock still at its site)",
+        "key": "8",
+    },
+    REASON_AMBIGUOUS: {
+        "label": LABEL_UNSURE,
+        "short": "could be match; can't confirm",
+        "key": "?",
+    },
+    REASON_TOO_SMALL: {
+        "label": LABEL_UNSURE,
+        "short": "too small / don't care",
+        "key": "4",
+    },
+    REASON_LIKELY_NOT: {
+        "label": LABEL_UNSURE,
+        "short": "likely not a match",
+        "key": "5",
+    },
+    REASON_CLUTTER: {
+        "label": LABEL_UNSURE,
+        "short": "dense clutter / can't see",
+        "key": "6",
+    },
+    REASON_POSSIBLE_FLIP: {
+        "label": LABEL_UNSURE,
+        "short": "possible flip",
+        "key": "7",
+    },
+}
+
+VALID_REASONS = set(REASON_META)
+
+# Default reason when only a coarse label is set (legacy / simple keys)
+DEFAULT_REASON = {
+    LABEL_CONFIRMED: REASON_SAME_ROCK,
+    LABEL_NOT: REASON_DIFFERENT_ROCK,
+    LABEL_UNSURE: REASON_AMBIGUOUS,
+}
+
 LABEL_COLORS = {
     LABEL_CONFIRMED: "#2ecc71",
     LABEL_NOT: "#e74c3c",
     LABEL_UNSURE: "#f1c40f",
 }
+
+REASON_COLORS = {
+    REASON_SAME_ROCK: "#2ecc71",
+    REASON_SEG_MISMATCH: "#1abc9c",  # confirmed, but outline quality note
+    REASON_DIFFERENT_ROCK: "#e74c3c",
+    REASON_LOCAL_TWIN_2025: "#c0392b",
+    REASON_LOCAL_TWIN_2024: "#e67e22",
+    REASON_LOCAL_TWIN_BOTH: "#a04000",
+    REASON_AMBIGUOUS: "#f1c40f",
+    REASON_TOO_SMALL: "#bdc3c7",
+    REASON_LIKELY_NOT: "#d35400",
+    REASON_CLUTTER: "#8e44ad",
+    REASON_POSSIBLE_FLIP: "#2980b9",
+}
+
+
+def normalize_reason(label: str | None, reason: str | None) -> str | None:
+    """Return a valid reason for ``label``, filling defaults for legacy records."""
+    if label not in VALID_LABELS:
+        return None
+    if reason in VALID_REASONS and REASON_META[reason]["label"] == label:
+        return reason
+    return DEFAULT_REASON[label]
+
+
+def label_help_text() -> str:
+    lines = ["Label keys:"]
+    for reason, meta in REASON_META.items():
+        lines.append(f"  {meta['key']:3s}  {meta['label']:16s}  {reason:20s}  {meta['short']}")
+    return "\n".join(lines)
 
 
 def _utc_now() -> str:
@@ -211,6 +332,7 @@ def build_pair_record(
     label: str | None,
     note: str = "",
     min_iou: float = 0.05,
+    reason: str | None = None,
 ) -> dict:
     before_id = int(match_row["before_id"])
     after_id = int(match_row["after_id"])
@@ -257,6 +379,8 @@ def build_pair_record(
     if after_fid is None and hit25.get("best_fid") is not None:
         after_fid = hit25.get("best_fid")
 
+    reason = normalize_reason(label, reason) if label else None
+
     return {
         "label_id": key,
         "before_id": before_id,
@@ -264,6 +388,7 @@ def build_pair_record(
         "before_fid": int(before_fid) if before_fid is not None else None,
         "after_fid": int(after_fid) if after_fid is not None else None,
         "label": label,
+        "reason": reason,
         "note": note,
         "labeled_at": _utc_now() if label else None,
         "match_score": float(match_row.get("match_score", np.nan)),
@@ -278,6 +403,21 @@ def build_pair_record(
         else None,
         "before_volume": _maybe_float(match_row.get("before_volume")),
         "after_volume": _maybe_float(match_row.get("after_volume")),
+        "surface_score": _maybe_float(match_row.get("surface_score")),
+        "icp_rmse_m": _maybe_float(match_row.get("icp_rmse_m")),
+        "inlier_frac": _maybe_float(match_row.get("inlier_frac")),
+        "yaw_deg": _maybe_float(match_row.get("yaw_deg")),
+        "tilt_deg": _maybe_float(match_row.get("tilt_deg")),
+        "high_tilt": bool(match_row.get("high_tilt", False))
+        if match_row.get("high_tilt") is not None
+        else False,
+        "descriptor_sim": _maybe_float(match_row.get("descriptor_sim")),
+        "footprint_score": _maybe_float(match_row.get("footprint_score")),
+        "used_3d": bool(match_row.get("used_3d", False))
+        if match_row.get("used_3d") is not None
+        else False,
+        "before_max_height": _maybe_float(match_row.get("before_max_height")),
+        "after_max_height": _maybe_float(match_row.get("after_max_height")),
         "before": before_rec,
         "after": after_rec,
         "pair_bbox": bbox,
@@ -324,12 +464,15 @@ def load_labels_db(path: Path) -> dict:
             data["labels"] = {r["label_id"]: r for r in data["labels"] if "label_id" in r}
         return data
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "created_at": _utc_now(),
         "updated_at": _utc_now(),
         "description": (
             "Human labels for boulder matcher evaluation. "
-            "confirmed_match / not_match / unsure."
+            "Coarse label: confirmed_match / not_match / unsure. "
+            "Optional reason codes: local_twin_2025, local_twin_2024, "
+            "local_twin_both, too_small, ambiguous, likely_not, clutter, "
+            "possible_flip, seg_mismatch, different_rock, same_rock."
         ),
         "labels": {},
     }
@@ -339,9 +482,14 @@ def save_labels_db(db: dict, path: Path, also_geojson: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = deepcopy(db)
     db["updated_at"] = _utc_now()
+    db["schema_version"] = max(int(db.get("schema_version") or 1), 2)
     # Persist labels as a sorted list for readability / diffs
     labels_dict = db.get("labels", {})
     if isinstance(labels_dict, dict):
+        # Normalize legacy records missing reason
+        for rec in labels_dict.values():
+            if rec.get("label") in VALID_LABELS:
+                rec["reason"] = normalize_reason(rec.get("label"), rec.get("reason"))
         db["labels"] = [labels_dict[k] for k in sorted(labels_dict.keys())]
         db["n_labels"] = len(db["labels"])
         db["counts"] = {
@@ -349,9 +497,16 @@ def save_labels_db(db: dict, path: Path, also_geojson: bool = True) -> None:
             LABEL_NOT: sum(1 for r in db["labels"] if r.get("label") == LABEL_NOT),
             LABEL_UNSURE: sum(1 for r in db["labels"] if r.get("label") == LABEL_UNSURE),
         }
+        reason_counts: dict[str, int] = {}
+        for r in db["labels"]:
+            reason = r.get("reason") or "none"
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        db["reason_counts"] = dict(sorted(reason_counts.items()))
 
     path.write_text(json.dumps(db, indent=2))
     print(f"Saved {path}  ({db.get('n_labels', 0)} labels  {db.get('counts')})")
+    if db.get("reason_counts"):
+        print(f"  reasons: {db['reason_counts']}")
 
     if also_geojson:
         _export_qgis_geojson(db, path.with_suffix(".geojson"))
@@ -376,8 +531,11 @@ def _export_qgis_geojson(db: dict, path: Path) -> None:
         props = {
             "label_id": rec.get("label_id"),
             "label": rec.get("label"),
+            "reason": rec.get("reason"),
             "before_id": rec.get("before_id"),
             "after_id": rec.get("after_id"),
+            "before_fid": rec.get("before_fid"),
+            "after_fid": rec.get("after_fid"),
             "match_score": rec.get("match_score"),
             "distance_m": rec.get("distance_m"),
             "before_cx": before.get("centroid_x"),
@@ -422,6 +580,66 @@ def _ensure_ids(gdf: gpd.GeoDataFrame | None, col: str) -> gpd.GeoDataFrame | No
     return gdf
 
 
+def seed_labels_from_files(
+    seed_paths: list[Path],
+    matches: gpd.GeoDataFrame,
+) -> dict[str, dict]:
+    """
+    Prefill labels from earlier match_labels.json files keyed by
+    (before_fid, after_fid). Returns label_id -> record fragments with
+    ``seeded_from`` set.
+    """
+    # Build fid-pair → label_id for current matches
+    fid_to_key: dict[tuple[int, int], str] = {}
+    for _, row in matches.iterrows():
+        bf = row.get("before_fid")
+        af = row.get("after_fid")
+        if bf is None or af is None or (isinstance(bf, float) and np.isnan(bf)):
+            continue
+        try:
+            fid_to_key[(int(bf), int(af))] = match_key(row["before_id"], row["after_id"])
+        except (TypeError, ValueError):
+            continue
+
+    seeded: dict[str, dict] = {}
+    for path in seed_paths:
+        path = Path(path)
+        if not path.exists():
+            print(f"Warning: seed labels not found: {path}")
+            continue
+        db = load_labels_db(path)
+        src_labels = db.get("labels", {})
+        if isinstance(src_labels, list):
+            src_labels = {r["label_id"]: r for r in src_labels if "label_id" in r}
+        n = 0
+        for rec in src_labels.values():
+            lab = rec.get("label")
+            if lab not in VALID_LABELS:
+                continue
+            bf, af = rec.get("before_fid"), rec.get("after_fid")
+            if bf is None or af is None:
+                continue
+            try:
+                pair = (int(bf), int(af))
+            except (TypeError, ValueError):
+                continue
+            key = fid_to_key.get(pair)
+            if key is None:
+                continue
+            if key in seeded:
+                continue  # first seed wins
+            seeded[key] = {
+                "label": lab,
+                "reason": normalize_reason(lab, rec.get("reason")),
+                "note": rec.get("note", ""),
+                "labeled_at": rec.get("labeled_at"),
+                "seeded_from": str(path.resolve()),
+            }
+            n += 1
+        print(f"Seeded {n} labels from {path}")
+    return seeded
+
+
 def run_eval_gui(
     results: dict[str, gpd.GeoDataFrame],
     before: gpd.GeoDataFrame | None,
@@ -431,11 +649,14 @@ def run_eval_gui(
     ann25: gpd.GeoDataFrame | None = None,
     before_raster: Path | None = None,
     after_raster: Path | None = None,
+    before_dsm: Path | None = None,
+    after_dsm: Path | None = None,
     pair_tiles: list[tuple[str, str]] | None = None,
     pad_m: float = 8.0,
     overview_pad_m: float = 25.0,
     meta: dict | None = None,
     min_iou: float = 0.05,
+    seed_paths: list[Path] | None = None,
 ):
     matches = results["matches"].sort_values("match_score", ascending=False).reset_index(drop=True)
     if matches.empty:
@@ -452,12 +673,15 @@ def run_eval_gui(
         labels = {r["label_id"]: r for r in labels}
         db["labels"] = labels
 
+    # Prefill from prior label DBs when current labels are empty for that pair
+    seeded = seed_labels_from_files(seed_paths or [], matches) if seed_paths else {}
+
     # Precompute annotation hits for status display speed
     cache: dict[str, dict] = {}
 
-    def _record_for(row, label=None, note=""):
+    def _record_for(row, label=None, note="", seeded_from=None, reason=None):
         before_geom, after_geom = _match_pair_geoms(row, before, after)
-        return build_pair_record(
+        rec = build_pair_record(
             row,
             before_geom,
             after_geom,
@@ -466,43 +690,78 @@ def run_eval_gui(
             label=label,
             note=note,
             min_iou=min_iou,
+            reason=reason,
         )
+        if seeded_from:
+            rec["seeded_from"] = seeded_from
+        return rec
 
     for _, row in matches.iterrows():
         key = match_key(row["before_id"], row["after_id"])
         if key not in cache:
-            # Keep existing label if present
             existing = labels.get(key)
-            lab = existing.get("label") if existing else None
-            note = existing.get("note", "") if existing else ""
-            cache[key] = _record_for(row, label=lab, note=note)
+            seed = seeded.get(key)
             if existing and existing.get("label"):
-                # Preserve original labeled_at if already labeled
+                lab = existing.get("label")
+                note = existing.get("note", "")
+                reason = existing.get("reason")
+                cache[key] = _record_for(row, label=lab, note=note, reason=reason)
                 if existing.get("labeled_at"):
                     cache[key]["labeled_at"] = existing["labeled_at"]
+                if existing.get("seeded_from"):
+                    cache[key]["seeded_from"] = existing["seeded_from"]
                 labels[key] = cache[key]
+            elif seed:
+                cache[key] = _record_for(
+                    row,
+                    label=seed["label"],
+                    note=seed.get("note", ""),
+                    reason=seed.get("reason"),
+                    seeded_from=seed.get("seeded_from"),
+                )
+                if seed.get("labeled_at"):
+                    cache[key]["labeled_at"] = seed["labeled_at"]
+                labels[key] = cache[key]
+            else:
+                cache[key] = _record_for(row)
 
-    state = {"idx": 0, "overview_zoomed": True, "dirty": False}
+    state = {"idx": 0, "overview_zoomed": True, "dirty": False, "hillshade": False}
 
-    fig = plt.figure(figsize=(17, 8))
-    ax_overview = fig.add_subplot(1, 3, 1)
-    ax_before = fig.add_subplot(1, 3, 2)
-    ax_after = fig.add_subplot(1, 3, 3)
+    # Leave a tall bottom band for the status strip so it never covers plot
+    # titles / x-labels (that was clipping text under the 2025 panel).
+    fig = plt.figure(figsize=(18, 10))
+    gs = fig.add_gridspec(
+        1,
+        3,
+        left=0.04,
+        right=0.99,
+        top=0.96,
+        bottom=0.30,
+        wspace=0.22,
+    )
+    ax_overview = fig.add_subplot(gs[0, 0])
+    ax_before = fig.add_subplot(gs[0, 1])
+    ax_after = fig.add_subplot(gs[0, 2])
     detail_axes = [ax_before, ax_after]
     fig.canvas.manager.set_window_title("Matcher evaluation — label matches")
 
-    status_ax = fig.add_axes([0.02, 0.01, 0.96, 0.07])
-    status_ax.set_axis_off()
+    status_ax = fig.add_axes([0.03, 0.02, 0.94, 0.25])
+    status_ax.set_facecolor("#f0f0f0")
+    status_ax.set_xticks([])
+    status_ax.set_yticks([])
+    for spine in status_ax.spines.values():
+        spine.set_visible(False)
     status_text = status_ax.text(
-        0.0,
-        0.5,
+        0.01,
+        0.98,
         "",
-        va="center",
+        va="top",
         ha="left",
         family="monospace",
-        fontsize=9,
-        wrap=True,
+        fontsize=8,
+        linespacing=1.35,
         transform=status_ax.transAxes,
+        clip_on=True,
     )
 
     def _full_extent():
@@ -542,6 +801,8 @@ def run_eval_gui(
 
     def _status_lines(row, rec) -> str:
         lab = rec.get("label") or "UNLABELED"
+        reason = rec.get("reason")
+        reason_bit = f"/{reason}" if reason else ""
         n_done = sum(1 for r in labels.values() if r.get("label") in VALID_LABELS)
         m24 = rec.get("manual_ann_24") or {}
         m25 = rec.get("manual_ann_25") or {}
@@ -549,7 +810,6 @@ def run_eval_gui(
         a = rec.get("after") or {}
         f24 = ",".join(str(f) for f in m24.get("fids", [])[:6]) or "-"
         f25 = ",".join(str(f) for f in m25.get("fids", [])[:6]) or "-"
-        # Prefer values on the match row (always present for this GT run).
         v24 = rec.get("before_volume", row.get("before_volume"))
         v25 = rec.get("after_volume", row.get("after_volume"))
         a24 = rec.get("before_area", row.get("before_area"))
@@ -567,21 +827,48 @@ def run_eval_gui(
         fid_bit = ""
         if fid24 is not None or fid25 is not None:
             fid_bit = f"  fid {fid24} → {fid25}"
+
+        # 3D surface metrics (when present)
+        surf = rec.get("surface_score", row.get("surface_score"))
+        rmse = rec.get("icp_rmse_m", row.get("icp_rmse_m"))
+        inl = rec.get("inlier_frac", row.get("inlier_frac"))
+        yaw = rec.get("yaw_deg", row.get("yaw_deg"))
+        tilt = rec.get("tilt_deg", row.get("tilt_deg"))
+        mh24 = rec.get("before_max_height", row.get("before_max_height"))
+        mh25 = rec.get("after_max_height", row.get("after_max_height"))
+        used_3d = rec.get("used_3d", row.get("used_3d", False))
+        high_tilt = bool(rec.get("high_tilt", row.get("high_tilt", False)))
+        seed_bit = "  [seeded]" if rec.get("seeded_from") else ""
+        tilt_flag = "  HIGH_TILT" if high_tilt else ""
+        three_d = ""
+        if used_3d or (surf is not None and not (isinstance(surf, float) and np.isnan(surf))):
+            three_d = (
+                f"\n3D: surf={_fmt_qty(surf, '').strip() or 'n/a'}  "
+                f"rmse={_fmt_qty(rmse, 'm')}  inlier={_fmt_qty(inl, '')}  "
+                f"yaw={_fmt_qty(yaw, '°')}  tilt={_fmt_qty(tilt, '°')}{tilt_flag}  "
+                f"hmax={_fmt_qty(mh24, 'm')}→{_fmt_qty(mh25, 'm')}"
+            )
+        elif high_tilt:
+            three_d = f"\n3D: HIGH_TILT tilt={_fmt_qty(tilt, '°')} (kept for review)"
+
+        hs = "hillshade" if state["hillshade"] else "ortho"
         return (
-            f"[{state['idx']+1}/{len(matches)}]  {rec['label_id']}  LABEL={lab}  "
+            f"[{state['idx']+1}/{len(matches)}]  {rec['label_id']}  "
+            f"LABEL={lab}{reason_bit}{seed_bit}  "
             f"scored={n_done}/{len(matches)}  score={rec.get('match_score', float('nan')):.3f}  "
-            f"dist={rec.get('distance_m', float('nan')):.2f}m{fid_bit}\n"
+            f"dist={rec.get('distance_m', float('nan')):.2f}m{fid_bit}  view={hs}\n"
             f"volume: {_fmt_qty(v24, 'm³')} → {_fmt_qty(v25, 'm³')}{vol_delta}   "
-            f"area: {_fmt_qty(a24, 'm²')} → {_fmt_qty(a25, 'm²')}\n"
-            f"before centroid: {b.get('centroid_x', float('nan')):.3f}, "
-            f"{b.get('centroid_y', float('nan')):.3f}   "
-            f"after: {a.get('centroid_x', float('nan')):.3f}, "
-            f"{a.get('centroid_y', float('nan')):.3f}\n"
-            f"QGIS extent: {rec.get('qgis_extent')}\n"
-            f"manual24 intersect={m24.get('intersects')} fids=[{f24}] iou={m24.get('best_iou')}   "
-            f"manual25 intersect={m25.get('intersects')} fids=[{f25}] iou={m25.get('best_iou')}\n"
-            f"keys: y=confirm  x=not-match  ?=unsure  Bksp=clear  j=next unlabeled  "
-            f"c=print coords  s=save  n/p=nav  o=zoom  q=quit"
+            f"area: {_fmt_qty(a24, 'm²')} → {_fmt_qty(a25, 'm²')}"
+            f"{three_d}\n"
+            f"centroids 24: {b.get('centroid_x', float('nan')):.2f}, "
+            f"{b.get('centroid_y', float('nan')):.2f}   "
+            f"25: {a.get('centroid_x', float('nan')):.2f}, "
+            f"{a.get('centroid_y', float('nan')):.2f}   "
+            f"extent: {rec.get('qgis_extent')}\n"
+            f"ann24={m24.get('intersects')} fids=[{f24}] iou={m24.get('best_iou')}   "
+            f"ann25={m25.get('intersects')} fids=[{f25}] iou={m25.get('best_iou')}\n"
+            f"keys: y=ok  3=ok+segOff  x=diff  1=twin25  2=twin24  8=twinBoth  "
+            f"?=ambig  4=small  5=likelyNo  6=clutter  7=flip  Bksp  j  h  s  q"
         )
 
     def _apply_overview_zoom(row):
@@ -608,10 +895,11 @@ def run_eval_gui(
 
         ax_overview.cla()
         lab = rec.get("label")
-        title = f"Overview  label={lab or 'UNLABELED'}"
+        reason = rec.get("reason")
+        title = f"Overview  label={lab or 'UNLABELED'}" + (f"/{reason}" if reason else "")
         plot_overview(results, ax=ax_overview, title=title)
         before_geom, after_geom = _match_pair_geoms(row, before, after)
-        edge = LABEL_COLORS.get(lab, "yellow")
+        edge = REASON_COLORS.get(reason) or LABEL_COLORS.get(lab, "yellow")
         if before_geom is not None:
             gpd.GeoSeries([before_geom], crs="EPSG:25829").plot(
                 ax=ax_overview, facecolor="none", edgecolor=edge, linewidth=2.5, zorder=6
@@ -632,12 +920,21 @@ def run_eval_gui(
             after=after,
             before_raster=before_raster,
             after_raster=after_raster,
+            before_dsm=before_dsm,
+            after_dsm=after_dsm,
             pad_m=pad_m,
             side_by_side=True,
             pair_tiles=pair_tiles,
             axes=detail_axes,
             draw_vector=True,
+            use_hillshade=state["hillshade"],
+            show_suptitle=False,
         )
+        # Keep tick labels from colliding with the status strip.
+        for a in detail_axes:
+            a.set_xlabel("")
+            a.tick_params(axis="x", labelbottom=False)
+            a.tick_params(axis="y", labelleft=False)
         # Overlay manual annotation outlines (thin) if present in view
         bounds = None
         if before_geom is not None or after_geom is not None:
@@ -682,17 +979,12 @@ def run_eval_gui(
                         zorder=4,
                     )
 
-        detail_axes[1].set_xlabel(
-            f"Match {state['idx'] + 1}/{len(matches)}  |  y confirm · x reject · ? unsure"
-        )
         status_text.set_text(_status_lines(row, rec))
-        if lab in LABEL_COLORS:
-            status_text.set_color(LABEL_COLORS[lab])
-        else:
-            status_text.set_color("0.15")
+        color = REASON_COLORS.get(reason) or LABEL_COLORS.get(lab)
+        status_text.set_color(color if color else "0.15")
         fig.canvas.draw_idle()
 
-    def set_label(label: str | None):
+    def set_label(label: str | None, reason: str | None = None):
         row = _current_row()
         key = _current_key()
         if label is None:
@@ -701,6 +993,7 @@ def run_eval_gui(
                 rec = cache.get(key) or _record_for(row)
                 rec = dict(rec)
                 rec["label"] = None
+                rec["reason"] = None
                 rec["labeled_at"] = None
                 cache[key] = rec
                 labels.pop(key, None)
@@ -709,13 +1002,19 @@ def run_eval_gui(
             return
 
         note = (labels.get(key) or {}).get("note", "")
-        rec = _record_for(row, label=label, note=note)
+        rec = _record_for(row, label=label, note=note, reason=reason)
         cache[key] = rec
         labels[key] = rec
+        short = REASON_META.get(rec.get("reason") or "", {}).get("short", "")
+        print(f"  → {rec.get('label')}/{rec.get('reason')}  {short}".rstrip())
         state["dirty"] = True
         redraw()
         # Auto-advance to next unlabeled after labeling
         _goto_next_unlabeled(prefer_advance=True)
+
+    def set_reason(reason: str):
+        meta = REASON_META[reason]
+        set_label(meta["label"], reason=reason)
 
     def _goto_next_unlabeled(prefer_advance: bool = False):
         start = state["idx"]
@@ -749,7 +1048,10 @@ def run_eval_gui(
         v24 = rec.get("before_volume", row.get("before_volume"))
         v25 = rec.get("after_volume", row.get("after_volume"))
         print("\n—— QGIS lookup ——")
-        print(f"label_id: {rec['label_id']}  label={rec.get('label')}")
+        print(
+            f"label_id: {rec['label_id']}  label={rec.get('label')}"
+            f"  reason={rec.get('reason')}"
+        )
         print(f"extent:   {rec.get('qgis_extent')}")
         print(
             f"before:   {b.get('centroid_x'):.3f}, {b.get('centroid_y'):.3f}  "
@@ -775,16 +1077,38 @@ def run_eval_gui(
             state["idx"] = (state["idx"] - 1) % len(matches)
             redraw()
         elif event.key in ("y", "Y"):
-            set_label(LABEL_CONFIRMED)
+            set_reason(REASON_SAME_ROCK)
         elif event.key in ("x", "X"):
-            set_label(LABEL_NOT)
+            set_reason(REASON_DIFFERENT_ROCK)
+        elif event.key == "1":
+            set_reason(REASON_LOCAL_TWIN_2025)
+        elif event.key == "2":
+            set_reason(REASON_LOCAL_TWIN_2024)
+        elif event.key == "8":
+            set_reason(REASON_LOCAL_TWIN_BOTH)
+        elif event.key == "3":
+            set_reason(REASON_SEG_MISMATCH)
         elif event.key in ("?", "u", "U"):
-            set_label(LABEL_UNSURE)
+            set_reason(REASON_AMBIGUOUS)
+        elif event.key == "4":
+            set_reason(REASON_TOO_SMALL)
+        elif event.key == "5":
+            set_reason(REASON_LIKELY_NOT)
+        elif event.key == "6":
+            set_reason(REASON_CLUTTER)
+        elif event.key == "7":
+            set_reason(REASON_POSSIBLE_FLIP)
         elif event.key in ("backspace", "delete"):
             set_label(None)
         elif event.key in ("o", "O"):
             state["overview_zoomed"] = not state["overview_zoomed"]
             redraw()
+        elif event.key in ("h", "H"):
+            if before_dsm and after_dsm:
+                state["hillshade"] = not state["hillshade"]
+                redraw()
+            else:
+                print("No DSM paths — cannot toggle hillshade.")
         elif event.key in ("j", "J"):
             _goto_next_unlabeled(prefer_advance=True)
         elif event.key in ("c", "C"):
@@ -798,11 +1122,13 @@ def run_eval_gui(
     fig.canvas.mpl_connect("key_press_event", on_key)
     # Start at first unlabeled if any
     _goto_next_unlabeled(prefer_advance=False)
+    n_seeded = sum(1 for r in labels.values() if r.get("seeded_from"))
     print(
-        f"Evaluating {len(matches)} matches → {labels_path}\n"
-        "y=confirm match  x=not a match  ?=unsure  j=next unlabeled  "
-        "c=print coords  s=save  q=save+quit"
+        f"Evaluating {len(matches)} matches → {labels_path}"
+        + (f"  ({n_seeded} seeded)" if n_seeded else "")
     )
+    print(label_help_text())
+    print("Nav: j=next unlabeled  h=hillshade  c=coords  s=save  q=save+quit")
     plt.show()
     if state["dirty"]:
         do_save()
@@ -853,8 +1179,17 @@ def main():
     parser.add_argument("--no-ann", action="store_true", help="Skip manual annotation intersect checks")
     parser.add_argument("--before-ortho", type=Path, default=None)
     parser.add_argument("--after-ortho", type=Path, default=None)
+    parser.add_argument("--before-dsm", type=Path, default=None)
+    parser.add_argument("--after-dsm", type=Path, default=None)
     parser.add_argument("--pad-m", type=float, default=8.0)
     parser.add_argument("--min-iou", type=float, default=0.05, help="Min IoU to list an ann fid")
+    parser.add_argument(
+        "--seed-labels",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Prior match_labels.json file(s); prefill by (before_fid, after_fid)",
+    )
     args = parser.parse_args()
 
     outdir = args.outdir
@@ -876,6 +1211,7 @@ def main():
 
     pair_tiles = None
     before_raster = after_raster = None
+    before_dsm = after_dsm = None
     summary = {}
     if summary_path.exists():
         summary = json.loads(summary_path.read_text())
@@ -884,6 +1220,10 @@ def main():
             pair_tiles = [(t["tile_24"], t["tile_25"]) for t in tiles]
             before_raster = Path(tiles[0]["tile_24"])
             after_raster = Path(tiles[0]["tile_25"])
+        if summary.get("before_dsm"):
+            before_dsm = Path(summary["before_dsm"])
+        if summary.get("after_dsm"):
+            after_dsm = Path(summary["after_dsm"])
 
     # Prefer full orthos from path config / flags (useful for GT↔GT).
     if args.before_ortho:
@@ -895,7 +1235,29 @@ def main():
     elif after_raster is None and default_ortho25 and Path(default_ortho25).exists():
         after_raster = Path(default_ortho25)
 
-    gt_mode = args.gt_gt or summary.get("mode") == "manual_gt_gt"
+    # DSMs for hillshade toggle
+    try:
+        from .paths import load_paths as _lp
+
+        _paths = _lp()
+        if args.before_dsm:
+            before_dsm = args.before_dsm
+        elif before_dsm is None and _paths.get("dsm_24"):
+            before_dsm = Path(_paths["dsm_24"])
+        if args.after_dsm:
+            after_dsm = args.after_dsm
+        elif after_dsm is None and _paths.get("dsm_25"):
+            after_dsm = Path(_paths["dsm_25"])
+    except Exception:
+        if args.before_dsm:
+            before_dsm = args.before_dsm
+        if args.after_dsm:
+            after_dsm = args.after_dsm
+
+    gt_mode = args.gt_gt or summary.get("mode") in (
+        "manual_gt_gt",
+        "manual_gt_gt_3d",
+    )
     ann24 = ann25 = None
     if not args.no_ann and not gt_mode:
         if args.ann_24.exists():
@@ -912,6 +1274,17 @@ def main():
             print(f"Warning: missing {args.ann_25}")
     elif gt_mode:
         print("GT↔GT mode: using matcher before_fid/after_fid (no ann overlay).")
+
+    # Default seed from prior 2D manual + stationary review labels if none given
+    seed_paths = args.seed_labels
+    if seed_paths is None:
+        defaults = [
+            root / "segmentation" / "manual_match_2024_2025" / "eval" / "match_labels.json",
+            root / "segmentation" / "stationary_review" / "eval" / "match_labels.json",
+        ]
+        seed_paths = [p for p in defaults if p.exists() and p.resolve() != labels_path.resolve()]
+        if seed_paths:
+            print(f"Auto-seeding from: {[str(p) for p in seed_paths]}")
 
     meta = {
         "source_matching_outdir": str(outdir.resolve()),
@@ -931,10 +1304,13 @@ def main():
         ann25=ann25,
         before_raster=before_raster,
         after_raster=after_raster,
+        before_dsm=before_dsm,
+        after_dsm=after_dsm,
         pair_tiles=pair_tiles,
         pad_m=args.pad_m,
         meta=meta,
         min_iou=args.min_iou,
+        seed_paths=seed_paths,
     )
 
 

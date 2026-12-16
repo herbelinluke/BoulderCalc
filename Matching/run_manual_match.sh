@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Match manual july14_24 ↔ july14_25 annotations (shape-first, ≥0.5 m³).
+# Match manual july14_24 ↔ july14_25 annotations with DSM 3D surface matching.
 #
 # Usage:
 #   ./run_manual_match.sh
 #   ./run_manual_match.sh --search-radius 100
-#   ./run_manual_match.sh --no-compute-volume   # area-only filter / no DSM
+#   ./run_manual_match.sh --no-surface3d   # 2D footprint only
 
 set -euo pipefail
 
@@ -20,7 +20,7 @@ else
   PY="${PYTHON:-python3}"
 fi
 
-OUT="${ROOT}/segmentation/manual_match_2024_2025"
+OUT="${ROOT}/segmentation/manual_match_2024_2025_3d"
 cd "$MATCH_DIR"
 export PYTHONUNBUFFERED=1
 export MPLBACKEND="${MPLBACKEND:-Agg}"
@@ -31,7 +31,8 @@ exec "$PY" -m matching.cli \
   --min-volume 0.5 \
   --search-radius 200 \
   --min-score 0.55 \
-  --compute-volume \
+  --surface3d \
+  --shortlist-k 5 \
   --no-dedupe \
   --no-dod-qc \
   --outdir "$OUT" \
