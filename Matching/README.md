@@ -210,9 +210,41 @@ pytest matching_tests/ -v
 Includes synthetic DSM tests for plane fit, ICP yaw recovery, relief
 discrimination, nodata fallback, and a 3D end-to-end matcher case.
 
+## Boulder context tags (density + uniqueness)
+
+Auto-labels each boulder as **isolated / deposit_edge / deposit_dense** from
+neighbor counts + angular surround, and scores **uniqueness** from contour
+irregularity (circularity, convexity, sharp turns, elongation), optional DSM
+rugosity, and a size prior (large L-shapes ≫ round pebbles).
+
+``` bash
+# Write auto GeoJSON/CSV under <outdir>/context/ (no GUI)
+python -m matching.tag_boulder_context \
+  --outdir ../../segmentation/manual_match_2024_2025_3d \
+  --compute-only
+
+# Interactive accept / override (same feel as evaluate_matches)
+python -m matching.tag_boulder_context \
+  --outdir ../../segmentation/manual_match_2024_2025_3d \
+  --matched-only
+```
+
+| Key | Tag |
+|-----|-----|
+| `i` / `e` / `d` | density: isolated / deposit_edge / deposit_dense |
+| `1` / `2` / `3` | distinct: low / medium / high |
+| `f` / `0` / `?` | feature face: yes / no / unsure |
+| `a` / Enter | accept all auto suggestions |
+| `y` | fill only empty fields from auto |
+| `j` | next incomplete | `t` year filter | `h` hillshade | `s`/`q` save |
+
+Outputs: `context/boulder_context_auto.{geojson,csv}`,
+`context/boulder_context_labels.json`, `context/boulder_context_tagged.geojson`.
+
 ## Future Improvements
 
 -   Staged search radii (50 → 100 → 200 m) for speed
 -   Flip-aware matching
 -   Short-radius stationary pre-pass / unmatched allowance
 -   Confidence-weighted matching
+-   Use density / uniqueness tags in matcher priors
