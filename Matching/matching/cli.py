@@ -63,6 +63,30 @@ def main():
         help="Top-K after candidates per before boulder for ICP (default 5)",
     )
     parser.add_argument(
+        "--stationary-radius",
+        type=float,
+        default=0.75,
+        help="Lock near-site pairs within this centroid distance (m) before "
+        "long-range search (default 0.75). Set 0 to disable.",
+    )
+    parser.add_argument(
+        "--no-stationary",
+        action="store_true",
+        help="Disable stationary pre-pass (equivalent to --stationary-radius 0)",
+    )
+    parser.add_argument(
+        "--stationary-min-footprint",
+        type=float,
+        default=0.55,
+        help="Min footprint score to lock a stationary pair (default 0.55)",
+    )
+    parser.add_argument(
+        "--stationary-min-iou",
+        type=float,
+        default=0.15,
+        help="Min polygon IoU to lock a stationary pair (default 0.15)",
+    )
+    parser.add_argument(
         "--min-volume",
         type=float,
         default=None,
@@ -263,6 +287,7 @@ def main():
             gdf = gdf.drop(columns=drop)
         gdf.to_file(pred_dir / f"{name}_inferred_boulders.geojson", driver="GeoJSON")
 
+    stationary_radius = 0.0 if args.no_stationary else args.stationary_radius
     matcher = BoulderMatcher(
         before=before,
         after=after,
@@ -270,6 +295,9 @@ def main():
         min_score=args.min_score,
         use_surface3d=use_surface3d,
         shortlist_k=args.shortlist_k,
+        stationary_radius=stationary_radius,
+        stationary_min_footprint=args.stationary_min_footprint,
+        stationary_min_iou=args.stationary_min_iou,
     )
 
     results = matcher.match()
@@ -306,11 +334,20 @@ def main():
         "boulder_class_only": args.boulder_class_only,
         "use_surface3d": use_surface3d,
         "shortlist_k": args.shortlist_k if use_surface3d else None,
+        "stationary_radius": stationary_radius,
+        "stationary_min_footprint": args.stationary_min_footprint,
+        "stationary_min_iou": args.stationary_min_iou,
         "n_before": len(before.polygons),
         "n_after": len(after.polygons),
         "n_matches": len(results["matches"]),
         "n_appeared": len(results["appeared"]),
         "n_disappeared": len(results["disappeared"]),
+        "n_stationary": int((matches["match_stage"] == "stationary").sum())
+        if len(matches) and "match_stage" in matches.columns
+        else 0,
+        "n_search": int((matches["match_stage"] == "search").sum())
+        if len(matches) and "match_stage" in matches.columns
+        else 0,
         "n_high_tilt": int(matches["high_tilt"].sum())
         if use_surface3d and len(matches) and "high_tilt" in matches.columns
         else 0,

@@ -279,6 +279,51 @@ def test_hungarian_prefers_globally_best_assignment():
     assert matches.iloc[0]["after_volume"] == pytest.approx(2.0)
 
 
+def test_stationary_prepass_prevents_far_impostor_theft():
+    """Local twin must lock before a far same-shape rock can steal it.
+
+    Layout (2D): A at origin with local twin T; B far away with no good local
+    partner. Without a stationary pass, B can claim T while A is pushed to a
+    distant impostor F that shares A's silhouette.
+    """
+    before = gdf_from_boulders(
+        [
+            {"cx": 0, "cy": 0, "size": 2.0, "shape": "triangle", "volume": 3.0},
+            {"cx": 40, "cy": 0, "size": 2.0, "shape": "triangle", "volume": 3.0},
+        ]
+    )
+    after = gdf_from_boulders(
+        [
+            {"cx": 0.2, "cy": 0.1, "size": 2.0, "shape": "triangle", "volume": 3.0},  # T
+            {"cx": 90, "cy": 5, "size": 2.0, "shape": "triangle", "volume": 3.1},  # F
+        ]
+    )
+
+    # With stationary lock: A→T, B may or may not get F
+    locked = BoulderMatcher(
+        FakeSurvey(before),
+        FakeSurvey(after),
+        search_radius=200.0,
+        min_score=0.50,
+        stationary_radius=0.75,
+    ).match()["matches"]
+    assert len(locked) >= 1
+    a_row = locked[locked["before_id"] == 0].iloc[0]
+    assert a_row["after_id"] == 0
+    assert a_row["match_stage"] == "stationary"
+    assert a_row["distance_m"] < 1.0
+
+    # Disabled stationary: allow the long-range assignment path
+    free = BoulderMatcher(
+        FakeSurvey(before),
+        FakeSurvey(after),
+        search_radius=200.0,
+        min_score=0.50,
+        stationary_radius=0.0,
+    ).match()["matches"]
+    assert len(free) >= 1
+
+
 def test_min_score_threshold_rejects_weak_match():
     """Dissimilar shape + size/volume should fall below min_score."""
     before = gdf_from_boulders(

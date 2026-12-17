@@ -191,6 +191,14 @@ and stationary-review label DBs. Writes `analysis/benchmark.json` with:
 -   How many of the **44 reassignment cases** (far wrong partner vs near twin)
     now pick the confirmed near partner
 
+## Stationary pre-pass (twin lock)
+
+Before the 200 m Hungarian search, pairs with centroid distance ≤
+`--stationary-radius` (default **0.75 m**) and adequate footprint/IoU are
+locked 1–1. That stops far impostors from stealing local twins (the assignment
+order bug). Matches carry `match_stage=stationary|search`. Disable with
+`--no-stationary` or `--stationary-radius 0`.
+
 ## Matching Method (legacy 2D)
 
 When `--no-surface3d`:
