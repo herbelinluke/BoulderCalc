@@ -1,9 +1,14 @@
 """Local density context and shape/surface uniqueness for boulder tagging.
 
-Density is inferred from neighbor counts + angular surround (isolated /
-deposit edge / dense deposit). Uniqueness combines planform irregularity
-(circularity, convexity, turning angles, elongation) with optional DSM
-rugosity and a size prior so large L-shapes score higher than round pebbles.
+Density is driven primarily by Class=1 **deposit** polygons from the
+segmentation GPKG (inside → dense, near rim → edge, far → isolated). Boulder–
+boulder neighbor counts are kept as secondary metrics only — dense deposits
+often contain many small unsegmented rocks, so Class=0 neighbors alone under-
+count deposit membership.
+
+Uniqueness combines planform irregularity (circularity, convexity, turning
+angles, elongation) with optional DSM rugosity and a size prior so large
+L-shapes score higher than round pebbles.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import pandas as pd
 from scipy.spatial import cKDTree
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from .shape import resample_exterior
 
@@ -315,8 +321,8 @@ def neighbor_context(
     return out
 
 
-def classify_density(stats: dict[str, float]) -> str:
-    """Map neighbor stats → isolated / deposit_edge / deposit_dense."""
+def classify_density_from_neighbors(stats: dict[str, float]) -> str:
+    """Fallback when no Class=1 deposit layer is available (boulder neighbors)."""
     n_near = stats.get("n_near", 0.0) or 0.0
     n_mid = stats.get("n_mid", 0.0) or 0.0
     nn = stats.get("nn_dist_m", float("nan"))
@@ -328,34 +334,143 @@ def classify_density(stats: dict[str, float]) -> str:
     if isolated:
         return DENSITY_ISOLATED
 
-    # Dense: many neighbors and surrounded
     if n_mid >= 5 or (n_near >= 3 and surround >= 0.55) or (n_mid >= 4 and surround >= 0.45):
         return DENSITY_DENSE
 
-    # Edge: some neighbors but open on one side
     if n_mid >= 2 and surround < 0.40:
         return DENSITY_EDGE
     if n_near >= 1 and surround < 0.35:
         return DENSITY_EDGE
 
-    # Moderate clump without clear surround → edge of deposit
     if n_mid >= 2:
         return DENSITY_EDGE
     return DENSITY_ISOLATED
 
 
+# Back-compat alias
+classify_density = classify_density_from_neighbors
+
+
+def dissolve_deposits(deposit_gdf) -> BaseGeometry | None:
+    """Unary-union of Class=1 deposit polygons (empty → None)."""
+    if deposit_gdf is None or len(deposit_gdf) == 0:
+        return None
+    geoms = [
+        g
+        for g in deposit_gdf.geometry
+        if g is not None and not g.is_empty
+    ]
+    if not geoms:
+        return None
+    u = unary_union(geoms)
+    if u is None or u.is_empty:
+        return None
+    return u
+
+
+def deposit_relation(
+    geom: BaseGeometry,
+    deposit_union: BaseGeometry | None,
+    *,
+    edge_inside_m: float = 2.0,
+    edge_outside_m: float = 2.5,
+    min_overlap_frac: float = 0.25,
+) -> dict[str, Any]:
+    """
+    Relate one boulder polygon to the dissolved Class=1 deposit layer.
+
+    Returns signed distance (``>0`` inside, distance to rim; ``<0`` outside,
+    negated distance to deposit), overlap fraction, and density class:
+      - deposit_dense: clearly inside (centroid in / substantial overlap) and
+        farther than ``edge_inside_m`` from the rim
+      - deposit_edge: near the rim (inside or outside within the edge bands),
+        or light overlap with the deposit
+      - isolated: farther than ``edge_outside_m`` from any deposit
+    """
+    empty = {
+        "in_deposit": False,
+        "deposit_overlap_frac": 0.0,
+        "deposit_signed_dist_m": float("nan"),
+        "deposit_dist_out_m": float("nan"),
+        "deposit_dist_to_rim_m": float("nan"),
+        "density": DENSITY_ISOLATED,
+    }
+    if geom is None or geom.is_empty or deposit_union is None:
+        return empty
+
+    c = geom.centroid
+    area = float(geom.area) if geom.area and geom.area > 0 else 0.0
+    overlap_frac = 0.0
+    try:
+        if geom.intersects(deposit_union):
+            inter = geom.intersection(deposit_union)
+            if inter is not None and not inter.is_empty and area > 0:
+                overlap_frac = float(inter.area) / area
+    except Exception:
+        overlap_frac = 0.0
+
+    try:
+        centroid_in = bool(
+            deposit_union.contains(c) or deposit_union.covers(c) or c.within(deposit_union)
+        )
+    except Exception:
+        centroid_in = False
+
+    in_deposit = centroid_in or overlap_frac >= min_overlap_frac
+
+    if in_deposit:
+        try:
+            d_rim = float(c.distance(deposit_union.boundary))
+        except Exception:
+            d_rim = 0.0
+        signed = d_rim
+        dens = DENSITY_EDGE if d_rim <= edge_inside_m else DENSITY_DENSE
+        return {
+            "in_deposit": True,
+            "deposit_overlap_frac": overlap_frac,
+            "deposit_signed_dist_m": signed,
+            "deposit_dist_out_m": 0.0,
+            "deposit_dist_to_rim_m": d_rim,
+            "density": dens,
+        }
+
+    try:
+        d_out = float(c.distance(deposit_union))
+    except Exception:
+        d_out = float("nan")
+    signed = -d_out if math.isfinite(d_out) else float("nan")
+    # Touches / light overlap still counts as edge
+    if (math.isfinite(d_out) and d_out <= edge_outside_m) or overlap_frac > 0.0:
+        dens = DENSITY_EDGE
+    else:
+        dens = DENSITY_ISOLATED
+    return {
+        "in_deposit": False,
+        "deposit_overlap_frac": overlap_frac,
+        "deposit_signed_dist_m": signed,
+        "deposit_dist_out_m": d_out,
+        "deposit_dist_to_rim_m": float("nan"),
+        "density": dens,
+    }
+
+
 def attach_context_metrics(
     gdf,
     surfaces: dict[int, Any] | None = None,
+    deposits=None,
     fid_col: str = "source_fid",
     near_m: float = 3.0,
     mid_m: float = 6.0,
     far_m: float = 12.0,
+    edge_inside_m: float = 2.0,
+    edge_outside_m: float = 2.5,
 ):
     """
     Return a copy of ``gdf`` with density/uniqueness columns and auto tags.
 
-    ``surfaces`` is optional ``{source_fid: SurfaceRecord|dict}``.
+    ``deposits`` is the Class=1 deposit GeoDataFrame for the same survey year
+    (preferred density source). ``surfaces`` is optional
+    ``{source_fid: SurfaceRecord|dict}``.
     """
     gdf = gdf.copy()
     n = len(gdf)
@@ -367,6 +482,8 @@ def attach_context_metrics(
     )
     areas = gdf.geometry.area.to_numpy(dtype=float)
     neigh = neighbor_context(centroids, areas=areas, near_m=near_m, mid_m=mid_m, far_m=far_m)
+    deposit_union = dissolve_deposits(deposits)
+    use_deposit = deposit_union is not None
 
     rows = []
     for i, (_, row) in enumerate(gdf.iterrows()):
@@ -381,7 +498,18 @@ def attach_context_metrics(
         surf_m = surface_uniqueness_metrics(surf)
         score = uniqueness_score(shape_m, surf_m)
         dens_stats = neigh[i]
-        auto_density = classify_density(dens_stats)
+        dep = deposit_relation(
+            row.geometry,
+            deposit_union,
+            edge_inside_m=edge_inside_m,
+            edge_outside_m=edge_outside_m,
+        )
+        if use_deposit:
+            auto_density = dep["density"]
+            density_source = "deposit_class"
+        else:
+            auto_density = classify_density_from_neighbors(dens_stats)
+            density_source = "boulder_neighbors"
         auto_distinct = suggest_distinct(score)
         auto_feature = suggest_feature_face(shape_m, score)
         rows.append(
@@ -389,6 +517,16 @@ def attach_context_metrics(
                 **{f"ctx_{k}": v for k, v in dens_stats.items()},
                 **{f"ctx_{k}": v for k, v in shape_m.items()},
                 **{f"ctx_{k}": v for k, v in surf_m.items()},
+                "ctx_in_deposit": bool(dep["in_deposit"]),
+                "ctx_deposit_overlap_frac": float(dep["deposit_overlap_frac"]),
+                "ctx_deposit_signed_dist_m": float(dep["deposit_signed_dist_m"])
+                if dep["deposit_signed_dist_m"] == dep["deposit_signed_dist_m"]
+                else float("nan"),
+                "ctx_deposit_dist_out_m": float(dep["deposit_dist_out_m"])
+                if isinstance(dep["deposit_dist_out_m"], (int, float))
+                and dep["deposit_dist_out_m"] == dep["deposit_dist_out_m"]
+                else float("nan"),
+                "ctx_density_source": density_source,
                 "ctx_uniqueness": score,
                 "auto_density": auto_density,
                 "auto_distinct": auto_distinct,
@@ -397,7 +535,6 @@ def attach_context_metrics(
         )
 
     extra = pd.DataFrame(rows, index=gdf.index)
-    # Avoid overwriting if re-run
     for c in extra.columns:
         gdf[c] = extra[c]
     return gdf

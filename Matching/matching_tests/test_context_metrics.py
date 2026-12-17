@@ -14,6 +14,7 @@ from matching.context_metrics import (
     DISTINCT_LOW,
     DISTINCT_MED,
     classify_density,
+    deposit_relation,
     neighbor_context,
     shape_uniqueness_metrics,
     suggest_distinct,
@@ -72,3 +73,30 @@ def test_edge_has_open_side():
     assert mid in {DENSITY_EDGE, DENSITY_DENSE}
     # End should not be dense-interior surround
     assert stats[0]["surround_frac"] < stats[2]["surround_frac"] or stats[0]["n_mid"] < stats[2]["n_mid"]
+
+
+def test_deposit_relation_inside_edge_isolated():
+    deposit = box(0, 0, 20, 20)
+    # Deep interior
+    interior = box(8, 8, 10, 10)
+    r = deposit_relation(interior, deposit, edge_inside_m=2.0, edge_outside_m=2.5)
+    assert r["in_deposit"] is True
+    assert r["density"] == DENSITY_DENSE
+    assert r["deposit_signed_dist_m"] > 2.0
+
+    # Inside near rim
+    rim = box(0.2, 8, 1.2, 9)
+    r = deposit_relation(rim, deposit, edge_inside_m=2.0, edge_outside_m=2.5)
+    assert r["in_deposit"] is True
+    assert r["density"] == DENSITY_EDGE
+
+    # Just outside
+    outside_near = box(20.5, 8, 21.5, 9)
+    r = deposit_relation(outside_near, deposit, edge_inside_m=2.0, edge_outside_m=2.5)
+    assert r["in_deposit"] is False
+    assert r["density"] == DENSITY_EDGE
+
+    # Far away
+    far = box(40, 40, 42, 42)
+    r = deposit_relation(far, deposit, edge_inside_m=2.0, edge_outside_m=2.5)
+    assert r["density"] == DENSITY_ISOLATED

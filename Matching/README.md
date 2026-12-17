@@ -212,10 +212,13 @@ discrimination, nodata fallback, and a 3D end-to-end matcher case.
 
 ## Boulder context tags (density + uniqueness)
 
-Auto-labels each boulder as **isolated / deposit_edge / deposit_dense** from
-neighbor counts + angular surround, and scores **uniqueness** from contour
-irregularity (circularity, convexity, sharp turns, elongation), optional DSM
-rugosity, and a size prior (large L-shapes ≫ round pebbles).
+Auto-labels each boulder as **isolated / deposit_edge / deposit_dense** primarily
+from the segmentation **Class=1 deposit** polygons (inside the deposit → dense,
+within ~2 m of the rim → edge, farther away → isolated). Class=0 boulder
+neighbors alone under-count dense packs of small unsegmented rocks, so they are
+kept only as secondary metrics / fallback. Also scores **uniqueness** from
+contour irregularity (circularity, convexity, sharp turns, elongation), optional
+DSM rugosity, and a size prior (large L-shapes ≫ round pebbles).
 
 ``` bash
 # Write auto GeoJSON/CSV under <outdir>/context/ (no GUI)

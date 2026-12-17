@@ -108,12 +108,22 @@ def compute_year_context(
     gdf: gpd.GeoDataFrame,
     year: str,
     surfaces: dict | None = None,
+    deposits: gpd.GeoDataFrame | None = None,
+    edge_inside_m: float = 2.0,
+    edge_outside_m: float = 2.5,
 ) -> gpd.GeoDataFrame:
     """Attach auto metrics and tag placeholders for one survey year."""
     gdf = gdf.copy()
     if "source_fid" not in gdf.columns:
         gdf["source_fid"] = gdf.index.astype(int)
-    gdf = attach_context_metrics(gdf, surfaces=surfaces, fid_col="source_fid")
+    gdf = attach_context_metrics(
+        gdf,
+        surfaces=surfaces,
+        deposits=deposits,
+        fid_col="source_fid",
+        edge_inside_m=edge_inside_m,
+        edge_outside_m=edge_outside_m,
+    )
     gdf["year"] = year
     gdf["boulder_id"] = [
         boulder_key(year, int(f)) for f in gdf["source_fid"].astype(int)
@@ -238,6 +248,16 @@ def _record_from_row(row, existing: dict | None = None) -> dict:
         "ctx_turn_sharp_frac": float(row["ctx_turn_sharp_frac"])
         if pd.notna(row.get("ctx_turn_sharp_frac"))
         else None,
+        "ctx_in_deposit": bool(row.get("ctx_in_deposit"))
+        if pd.notna(row.get("ctx_in_deposit"))
+        else None,
+        "ctx_deposit_signed_dist_m": float(row["ctx_deposit_signed_dist_m"])
+        if pd.notna(row.get("ctx_deposit_signed_dist_m"))
+        else None,
+        "ctx_deposit_overlap_frac": float(row["ctx_deposit_overlap_frac"])
+        if pd.notna(row.get("ctx_deposit_overlap_frac"))
+        else None,
+        "ctx_density_source": row.get("ctx_density_source"),
         "area_m2": float(row.geometry.area),
         "centroid_x": float(row.geometry.centroid.x),
         "centroid_y": float(row.geometry.centroid.y),
@@ -268,6 +288,8 @@ def run_tag_gui(
     before_dsm: Path | None,
     after_dsm: Path | None,
     results: dict | None = None,
+    deposits_24: gpd.GeoDataFrame | None = None,
+    deposits_25: gpd.GeoDataFrame | None = None,
     pad_m: float = 10.0,
     overview_pad_m: float = 25.0,
     meta: dict | None = None,
@@ -389,7 +411,9 @@ def run_tag_gui(
             f"{auto_bit}  uniqueness={uniq_s}  "
             f"n_mid={rec.get('ctx_n_mid')}  surround={rec.get('ctx_surround_frac')}\n"
             f"shape circ={rec.get('ctx_circularity')}  sharp={rec.get('ctx_turn_sharp_frac')}  "
-            f"area={rec.get('area_m2'):.2f} m²\n"
+            f"area={rec.get('area_m2'):.2f} m²  "
+            f"deposit_dist={rec.get('ctx_deposit_signed_dist_m')} "
+            f"src={rec.get('ctx_density_source') or row.get('ctx_density_source')}\n"
             f"keys: i/e/d dens  1/2/3 distinct  f/0/? face  a/Enter=accept auto  "
             f"y=fill empty  j=next incomplete  t=year  h  s  q"
         )
@@ -440,10 +464,11 @@ def run_tag_gui(
         )
         ax_detail.tick_params(labelbottom=False, labelleft=False)
 
-        # Neighbors panel: same year local context
+        # Context panel: Class=1 deposits + Class=0 neighbors
         ax_neighbors.cla()
         pool = _neighbor_pool(year)
-        if pool is not None and not pool.empty and bounds is not None:
+        deps = deposits_24 if year == "24" else deposits_25
+        if bounds is not None:
             box = shape(
                 {
                     "type": "Polygon",
@@ -458,16 +483,28 @@ def run_tag_gui(
                     ],
                 }
             )
-            near = pool[pool.intersects(box)]
-            if not near.empty:
-                near.plot(
-                    ax=ax_neighbors,
-                    facecolor="#dddddd",
-                    edgecolor="#555555",
-                    linewidth=0.8,
-                    alpha=0.7,
-                )
-            # Highlight subject
+            if deps is not None and not deps.empty:
+                near_dep = deps[deps.intersects(box)]
+                if not near_dep.empty:
+                    near_dep.plot(
+                        ax=ax_neighbors,
+                        facecolor="#f5cba7",
+                        edgecolor="#d35400",
+                        linewidth=1.2,
+                        alpha=0.45,
+                        zorder=2,
+                    )
+            if pool is not None and not pool.empty:
+                near = pool[pool.intersects(box)]
+                if not near.empty:
+                    near.plot(
+                        ax=ax_neighbors,
+                        facecolor="#dddddd",
+                        edgecolor="#555555",
+                        linewidth=0.8,
+                        alpha=0.7,
+                        zorder=3,
+                    )
             gpd.GeoSeries([geom], crs="EPSG:25829").plot(
                 ax=ax_neighbors,
                 facecolor="none",
@@ -475,17 +512,14 @@ def run_tag_gui(
                 linewidth=2.4,
                 zorder=5,
             )
-            # Draw mid radius ring
-            cx, cy = geom.centroid.x, geom.centroid.y
-            circ = plt.Circle((cx, cy), 6.0, fill=False, linestyle="--", color="#2980b9", lw=1.0)
-            ax_neighbors.add_patch(circ)
-            circ2 = plt.Circle((cx, cy), 3.0, fill=False, linestyle=":", color="#27ae60", lw=1.0)
-            ax_neighbors.add_patch(circ2)
             ax_neighbors.set_xlim(bounds[0], bounds[2])
             ax_neighbors.set_ylim(bounds[1], bounds[3])
             ax_neighbors.set_aspect("equal")
+        in_dep = row.get("ctx_in_deposit")
+        d_signed = row.get("ctx_deposit_signed_dist_m")
+        d_bit = f"{d_signed:.2f}m" if isinstance(d_signed, (int, float)) and d_signed == d_signed else "n/a"
         ax_neighbors.set_title(
-            f"neighbors ({year})  n_mid={row.get('ctx_n_mid')}  "
+            f"deposit Class=1 ({year})  in={in_dep}  signed_dist={d_bit}  "
             f"auto={row.get('auto_density')}"
         )
         ax_neighbors.tick_params(labelbottom=False, labelleft=False)
@@ -692,6 +726,29 @@ def main():
     )
     parser.add_argument("--ann-24", type=Path, default=default_ann24)
     parser.add_argument("--ann-25", type=Path, default=default_ann25)
+    parser.add_argument(
+        "--deposit-class-value",
+        type=int,
+        default=1,
+        help="Segmentation Class value for deposits (default 1)",
+    )
+    parser.add_argument(
+        "--no-deposits",
+        action="store_true",
+        help="Ignore Class=1 deposits; fall back to boulder-neighbor density",
+    )
+    parser.add_argument(
+        "--edge-inside-m",
+        type=float,
+        default=2.0,
+        help="Inside deposit but within this distance of rim → deposit_edge",
+    )
+    parser.add_argument(
+        "--edge-outside-m",
+        type=float,
+        default=2.5,
+        help="Outside deposit but within this distance → deposit_edge",
+    )
     parser.add_argument("--before-ortho", type=Path, default=None)
     parser.add_argument("--after-ortho", type=Path, default=None)
     parser.add_argument("--before-dsm", type=Path, default=None)
@@ -716,10 +773,18 @@ def main():
     pred_before = outdir / "predictions" / "before_inferred_boulders.geojson"
     pred_after = outdir / "predictions" / "after_inferred_boulders.geojson"
 
+    # Always load full annotations when available — Class=1 deposits drive density.
+    deposits_24 = deposits_25 = None
+    ann24_all = ann25_all = None
+    if args.ann_24 and Path(args.ann_24).exists():
+        ann24_all = load_polygons(args.ann_24)
+    if args.ann_25 and Path(args.ann_25).exists():
+        ann25_all = load_polygons(args.ann_25)
+
     if args.from_annotations:
-        print(f"Loading annotations: {args.ann_24} / {args.ann_25}")
-        before = filter_boulder_class(load_polygons(args.ann_24))
-        after = filter_boulder_class(load_polygons(args.ann_25))
+        print(f"Loading boulder Class=0 from: {args.ann_24} / {args.ann_25}")
+        before = filter_boulder_class(ann24_all if ann24_all is not None else load_polygons(args.ann_24))
+        after = filter_boulder_class(ann25_all if ann25_all is not None else load_polygons(args.ann_25))
     else:
         if not pred_before.exists() or not pred_after.exists():
             raise SystemExit(
@@ -728,13 +793,43 @@ def main():
             )
         before, after = load_inputs(pred_before, pred_after)
 
+    if not args.no_deposits:
+        if ann24_all is not None:
+            deposits_24 = filter_boulder_class(
+                ann24_all, class_value=args.deposit_class_value
+            )
+            print(f"Deposits 2024 (Class={args.deposit_class_value}): {len(deposits_24)}")
+        else:
+            print(f"Warning: no ann-24 at {args.ann_24} — density falls back to neighbors")
+        if ann25_all is not None:
+            deposits_25 = filter_boulder_class(
+                ann25_all, class_value=args.deposit_class_value
+            )
+            print(f"Deposits 2025 (Class={args.deposit_class_value}): {len(deposits_25)}")
+        else:
+            print(f"Warning: no ann-25 at {args.ann_25} — density falls back to neighbors")
+
     # Optional surface caches from 3D match run
     surf24 = _load_surface_cache(outdir / "cache" / "before_surfaces.npz")
     surf25 = _load_surface_cache(outdir / "cache" / "after_surfaces.npz")
 
     print(f"Computing context metrics: before={len(before)} after={len(after)}")
-    cat24 = compute_year_context(before, "24", surfaces=surf24 or None)
-    cat25 = compute_year_context(after, "25", surfaces=surf25 or None)
+    cat24 = compute_year_context(
+        before,
+        "24",
+        surfaces=surf24 or None,
+        deposits=deposits_24,
+        edge_inside_m=args.edge_inside_m,
+        edge_outside_m=args.edge_outside_m,
+    )
+    cat25 = compute_year_context(
+        after,
+        "25",
+        surfaces=surf25 or None,
+        deposits=deposits_25,
+        edge_inside_m=args.edge_inside_m,
+        edge_outside_m=args.edge_outside_m,
+    )
     catalog = gpd.GeoDataFrame(
         pd.concat([cat24, cat25], ignore_index=True), crs=before.crs or "EPSG:25829"
     )
@@ -801,11 +896,17 @@ def main():
         before_dsm=before_dsm,
         after_dsm=after_dsm,
         results=results,
+        deposits_24=deposits_24,
+        deposits_25=deposits_25,
         pad_m=args.pad_m,
         meta={
             "source_outdir": str(outdir.resolve()),
             "from_annotations": bool(args.from_annotations),
             "matched_only": bool(args.matched_only),
+            "deposit_class_value": args.deposit_class_value,
+            "density_from_deposits": not args.no_deposits,
+            "edge_inside_m": args.edge_inside_m,
+            "edge_outside_m": args.edge_outside_m,
         },
     )
 
