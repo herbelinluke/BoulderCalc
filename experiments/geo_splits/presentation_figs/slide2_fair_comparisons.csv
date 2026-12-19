@@ -1,0 +1,7 @@
+Rank,Method,Theme,AP50,AR100,F1*,Val AP50
+1,Local-relief + DSM,Modality,70.6,68.1,69.3,70.3
+2,Elevation DSM,Modality,52.6,66.9,58.9,59.6
+3,Drop deposits,Annotation,50.1,64.9,56.6,55.9
+4,RGB balanced,Baseline,52.7,64.8,58.1,61.6
+5,Drop dep + small,Annotation,44.4,64.6,52.6,57.0
+6,RGB no resample,Resample,47.8,62.4,54.1,59.3

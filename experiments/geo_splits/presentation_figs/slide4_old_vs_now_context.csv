@@ -1,0 +1,5 @@
+Setting,AP50,AR100,Split,Comparable?
+NOW — stratified + resample — Local-relief (TEST),70.6,68.1,stratified_coastal,primary result
+NOW — stratified + resample — RGB balanced (TEST),52.7,64.8,stratified_coastal,primary baseline
+OLD — legacy coastal — Local-relief (VAL only),52.9,53.8,legacy coastal,context only
+OLD — legacy coastal — Elevation DSM (VAL only),55.1,52.9,legacy coastal,context only
