@@ -1,0 +1,36 @@
+{
+  "label": "test",
+  "checkpoint": "C:\\bp\\segmentation\\training_run_geo_stratified_coastal_rgb_min1p0_balanced\\model_best.pth",
+  "dataset": "boulder_test",
+  "annotation_file": "C:\\bp\\segmentation\\coco_geo_stratified_coastal_min1p0_aug_balanced\\testing_annotations.json",
+  "metrics": {
+    "bbox": {
+      "AP": 39.70186337526275,
+      "AP50": 56.71965738666708,
+      "AP75": 47.54476315466839,
+      "APs": 36.617502768362584,
+      "APm": 42.40544182582672,
+      "APl": 17.701025724761383,
+      "AR1": 6.012269938650308,
+      "AR10": 34.47852760736196,
+      "AR100": 61.963190184049076,
+      "ARs": 41.11111111111111,
+      "ARm": 64.8936170212766,
+      "ARl": 52.5
+    },
+    "segm": {
+      "AP": 39.688020312761395,
+      "AP50": 55.05702201226445,
+      "AP75": 48.941250792898536,
+      "APs": 14.70584943534165,
+      "APm": 43.38028160998633,
+      "APl": 42.77020154845674,
+      "AR1": 6.196319018404908,
+      "AR10": 35.03067484662577,
+      "AR100": 63.190184049079754,
+      "ARs": 38.33333333333333,
+      "ARm": 66.02836879432623,
+      "ARl": 75.0
+    }
+  }
+}
