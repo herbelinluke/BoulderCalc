@@ -33,10 +33,40 @@ from run_full_pipeline import DSM, GT, LABEL_DBS, best_iou  # noqa: E402
 from matching.benchmark_labels import load_eye_labels  # noqa: E402
 from matching.evaluate_matches import load_labels_db  # noqa: E402
 from matching.survey import filter_boulder_class, load_polygons  # noqa: E402
-from matching.surface3d import extract_surface  # noqa: E402
+from matching.attributes import compute_basic_attributes  # noqa: E402
+from matching.benchmark_labels import _SurveyLike  # noqa: E402
+from matching.matcher import BoulderMatcher  # noqa: E402
+from matching.shape import attach_shape_signatures  # noqa: E402
+from matching.surface3d import (  # noqa: E402
+    descriptor_similarity,
+    extract_surface,
+    register_surfaces,
+    surface_score,
+)
 
-PIPELINE_COLS = ["match_score", "match_stage", "surface_score", "icp_rmse_m", "inlier_frac",
-                 "tilt_deg", "high_tilt", "descriptor_sim", "footprint_score"]
+PIPELINE_COLS = ["match_score", "match_stage"]
+SEARCH_RADIUS = 200.0
+
+
+def score_gt_pair_3d(scorer, before_row, after_row, sb, sa, distance: float) -> dict:
+    """The matcher's 3D pair score, recomputed on the manual polygons."""
+    footprint = scorer._footprint_score(before_row, after_row)
+    distance_score = max(0.0, 1.0 - distance / SEARCH_RADIUS)
+    out = {"footprint_score": footprint, "descriptor_sim": 0.5, "surface_score": float("nan"),
+           "icp_rmse_m": float("nan"), "inlier_frac": float("nan"), "yaw_deg": float("nan"),
+           "tilt_deg": float("nan"), "high_tilt": False, "used_3d": False}
+    if sb.has_surface and sa.has_surface and len(sb.points) and len(sa.points):
+        desc = descriptor_similarity(sb.descriptors, sa.descriptors)
+        icp = register_surfaces(sb.points, sa.points)
+        out.update({"descriptor_sim": desc, "surface_score": surface_score(icp, desc),
+                    "icp_rmse_m": icp["icp_rmse_m"], "inlier_frac": icp["inlier_frac"],
+                    "yaw_deg": icp["yaw_deg"], "tilt_deg": icp["tilt_deg"],
+                    "high_tilt": bool(icp["high_tilt"]), "used_3d": True})
+    if out["used_3d"]:
+        out["match_score"] = 0.55 * out["surface_score"] + 0.30 * footprint + 0.15 * distance_score
+    else:
+        out["match_score"] = 0.85 * footprint + 0.15 * distance_score
+    return out
 
 
 def candidates_from_run(run_dir: Path, thresh: float, gt: dict, min_iou: float) -> pd.DataFrame:
@@ -94,29 +124,35 @@ def main() -> None:
     cand = cand.reset_index()
 
     gt_idx = {y: gt[y].set_index("source_fid") for y in (24, 25)}
-    sides = {}
+    sides, surfaces = {}, {}
     for y, col, id_col in ((24, "before_fid", "before_id"), (25, "after_fid", "after_id")):
         fids = sorted(cand[col].unique())
         side = gt_idx[y].loc[fids].reset_index()[["source_fid", "Class", "geometry"]]
         side = gpd.GeoDataFrame(side, geometry="geometry", crs="EPSG:25829")
         with rasterio.open(DSM[y]) as src:
             recs = [extract_surface(src, g) for g in side.geometry]
+        side = attach_shape_signatures(compute_basic_attributes(side))
         side["volume"] = [r.volume for r in recs]
         side["max_height"] = [r.max_height for r in recs]
-        side["area"] = side.geometry.area
         side[id_col] = range(len(side))
         sides[y] = side
-    b = sides[24].set_index("source_fid")
-    a = sides[25].set_index("source_fid")
+        surfaces[y] = dict(zip(side["source_fid"].astype(int), recs))
+    b = sides[24].set_index("source_fid", drop=False)
+    a = sides[25].set_index("source_fid", drop=False)
+    scorer = BoulderMatcher(_SurveyLike(gpd.GeoDataFrame()), _SurveyLike(gpd.GeoDataFrame()),
+                            search_radius=SEARCH_RADIUS, use_surface3d=False)
 
     rows, geoms, vecs = [], [], []
     for r in cand.to_dict("records"):
         bg, ag = b.loc[r["before_fid"]], a.loc[r["after_fid"]]
         bc, ac = bg.geometry.centroid, ag.geometry.centroid
+        s3d = score_gt_pair_3d(scorer, bg, ag, surfaces[24][int(r["before_fid"])],
+                               surfaces[25][int(r["after_fid"])], bc.distance(ac))
         rows.append({
             "before_id": int(bg["before_id"]), "after_id": int(ag["after_id"]),
             "before_fid": int(r["before_fid"]), "after_fid": int(r["after_fid"]),
-            "match_score": r["pipeline_match_score"], "match_stage": r["pipeline_match_stage"],
+            **s3d,
+            "pipeline_match_score": r["pipeline_match_score"], "match_stage": r["pipeline_match_stage"],
             "dx": ac.x - bc.x, "dy": ac.y - bc.y, "distance_m": bc.distance(ac),
             "before_area": bg["area"], "after_area": ag["area"],
             "before_volume": bg["volume"], "after_volume": ag["volume"],
@@ -124,7 +160,6 @@ def main() -> None:
             "iou_det_gt_24": r["iou_24"], "iou_det_gt_25": r["iou_25"],
             "found_in_runs": r["found_in_runs"],
             "prior_label": prior_label.get((int(r["before_fid"]), int(r["after_fid"])), ""),
-            **{k: v for k, v in r.items() if k.startswith("pipeline_") and k not in ("pipeline_match_score", "pipeline_match_stage")},
         })
         geoms.append(ag.geometry)
         vecs.append(LineString([bc, ac]))
