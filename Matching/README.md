@@ -191,6 +191,12 @@ and stationary-review label DBs. Writes `analysis/benchmark.json` with:
 -   How many of the **44 reassignment cases** (far wrong partner vs near twin)
     now pick the confirmed near partner
 
+**Compiled evaluation packaging** (metrics + checklist for matcher wrap-up and
+later detect→match tests):
+
+-   [`segmentation/manual_match_2024_2025_3d/analysis/EVALUATION.md`](../../segmentation/manual_match_2024_2025_3d/analysis/EVALUATION.md)
+-   [`…/analysis/evaluation_package.json`](../../segmentation/manual_match_2024_2025_3d/analysis/evaluation_package.json)
+
 ## Stationary pre-pass (twin lock)
 
 Before the 200 m Hungarian search, pairs with centroid distance ≤

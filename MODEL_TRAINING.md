@@ -182,7 +182,12 @@ python BoulderCalculator/scripts/train_boulder_local.py --dataset-dir segmentati
 - DSM band: `build_rgb_dsm_tiles.py` defaults to `2024/Sites1and2_2024_DSM_30mm.tif`
   / `2025/25IniSouthDSM.tif` (override with `--dsm`). Default `--dsm-mode
   elevation`; use `--dsm-mode local_relief` (with `--relief-radius-m`) for a
-  local‑relief band 4.
+  local‑relief band 4. `--relief-background full` takes the Gaussian over the
+  whole DSM (cached in `segmentation/dsm_background/`, no tile‑seam jumps);
+  `--relief-scale asinh` uses one fixed metres→uint8 curve for every tile
+  instead of the per‑tile p2–p98 stretch. DSM nodata is ignored by the
+  Gaussian and written as zero relief. Inspect any tile with
+  `scripts/visualize_local_relief.py`.
 - Smoke test: `--four-band --max-iter 3 --image-size 800 --device cpu`.
 
 ## 9. Training controls
@@ -381,7 +386,9 @@ guest friendly, no extra disk).
 **`scripts/build_rgb_dsm_tiles.py`** — warp DSM onto ortho tiles.
 `--year`* (24|25), `--dsm` (year default), `--ortho-dir` (segmentation/tiling),
 `--output-dir` (auto), `--dsm-mode` (elevation|local_relief),
-`--relief-radius-m` (10.0), `--tile-keys`, `--from-coco`.
+`--relief-radius-m` (10.0, Gaussian sigma), `--relief-background` (tile|full),
+`--background-path` (auto), `--relief-scale` (percentile|asinh),
+`--relief-soft-m` (0.5), `--relief-max-m` (10.0), `--tile-keys`, `--from-coco`.
 
 **`scripts/build_coco_rgb_dsm.py`** — COCO from 4‑band tiles.
 `--source-coco` (segmentation/coco_dataset), `--tile-dirs`* (nargs+),

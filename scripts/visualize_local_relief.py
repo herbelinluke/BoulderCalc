@@ -16,6 +16,8 @@ Example:
   python BoulderCalculator/scripts/visualize_local_relief.py --year 24 --tile-key 14_15
   python BoulderCalculator/scripts/visualize_local_relief.py --year 25 --tile-key 10_18 \\
       --radii 10,3,1 --crop 600,800,800
+  python BoulderCalculator/scripts/visualize_local_relief.py --year 24 --tile-key 08_37 \\
+      --radii 3,10 --relief-background full --relief-scale asinh
 """
 
 from __future__ import annotations
@@ -37,18 +39,17 @@ from shapely.geometry import box, mapping, shape  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_rgb_dsm_tiles import (  # noqa: E402
+    build_full_background,
     compute_local_relief,
+    default_background_path,
     default_dsm,
     elevation_to_uint8,
-    fill_dem,
     read_rgb_uint8,
     relief_to_uint8,
     warp_dem_to_tile,
+    warp_to_tile,
 )
 from gpkg_to_coco import parse_class_value, resolve_tile_path  # noqa: E402
-
-# DSM nodata is -32767 and survives warp_dem_to_tile as a finite value.
-NODATA_FLOOR = -1e4
 
 
 def load_annotations(gpkg: Path, dst_crs, bounds) -> tuple[list, list]:
@@ -109,6 +110,20 @@ def parse_args() -> argparse.Namespace:
         "drives rows 1-3; extra values add a comparison row. Default: 10 (the pipeline default).",
     )
     parser.add_argument(
+        "--relief-scale",
+        choices=["percentile", "asinh"],
+        default="percentile",
+        help="Band 4 scaling, as in build_rgb_dsm_tiles.py --relief-scale.",
+    )
+    parser.add_argument("--relief-soft-m", type=float, default=0.5)
+    parser.add_argument("--relief-max-m", type=float, default=10.0)
+    parser.add_argument(
+        "--relief-background",
+        choices=["tile", "full"],
+        default="tile",
+        help="Gaussian of the tile, or of the whole DSM (as in build_rgb_dsm_tiles.py).",
+    )
+    parser.add_argument(
         "--crop",
         default="",
         help="Zoom image panels and transect to 'col,row,size' in tile pixels. Relief is "
@@ -141,17 +156,46 @@ def main() -> None:
     transform = profile["transform"]
     px = abs(transform.a)
     height, width = dem_raw.shape
-    nodata = ~np.isfinite(dem_raw) | (dem_raw < NODATA_FLOOR)
+    nodata = ~np.isfinite(dem_raw)
     valid = ~nodata
 
-    reliefs = {r: compute_local_relief(dem_raw, pixel_size=px, radius_m=r) for r in radii}
+    def tile_background(r: float) -> np.ndarray | None:
+        if args.relief_background == "tile":
+            return None
+        path = build_full_background(dsm_path, r, default_background_path(dsm_path, r))
+        return warp_to_tile(ortho_path, path)[0]
+
+    def to_band(rel: np.ndarray) -> np.ndarray:
+        return relief_to_uint8(
+            rel, scale=args.relief_scale, soft_m=args.relief_soft_m, max_m=args.relief_max_m
+        )
+
+    def band_limits(rel: np.ndarray) -> tuple[float, float]:
+        """Relief (m) mapped to band 4 = 0 and 255."""
+        if args.relief_scale == "asinh":
+            return -args.relief_max_m, args.relief_max_m
+        return tuple(np.nanpercentile(rel, [2, 98]))
+
+    reliefs = {
+        r: compute_local_relief(dem_raw, pixel_size=px, radius_m=r, background=tile_background(r))
+        for r in radii
+    }
     radius = radii[0]
     relief = reliefs[radius]
-    dem = fill_dem(dem_raw)
-    background = dem - relief
-    band4 = relief_to_uint8(relief)
+    background = dem_raw - relief
+    band4 = to_band(relief)
     elev_u8 = elevation_to_uint8(dem_raw)
-    lo, hi = np.percentile(relief, [2, 98])
+    lo, hi = band_limits(relief)
+    # Transect guide lines: stretch limits, or the asinh near-linear range.
+    guide_lo, guide_hi = (
+        (-args.relief_soft_m, args.relief_soft_m) if args.relief_scale == "asinh" else (lo, hi)
+    )
+    scale_label = (
+        f"asinh, soft {args.relief_soft_m:g} m, ±{args.relief_max_m:g} m"
+        if args.relief_scale == "asinh"
+        else "per-tile p2-p98"
+    )
+    bg_label = "full-DSM" if args.relief_background == "full" else "tile"
 
     ann_path = args.annotations or f"segmentation/annotations/july14_{args.year}.gpkg"
     geoms, deposits = [], []
@@ -193,7 +237,8 @@ def main() -> None:
     print(f"pixel size      {px:.4f} m  -> tile {width * px:.1f} x {height * px:.1f} m")
     print(f"sigma           {radius} m = {sigma_px:.0f} px (kernel support ~±{4 * radius:.0f} m)")
     print(f"nodata pixels   {nodata.mean() * 100:.1f}%")
-    print(f"stretch p2/p98  {lo:+.3f} m / {hi:+.3f} m  (band 4 = 0 / 255)")
+    print(f"background      {bg_label}")
+    print(f"band 4 scale    {scale_label}: {lo:+.3f} m / {hi:+.3f} m -> 0 / 255")
     print(
         f"annotations     {len(geoms)} boulders ({ann_mask.mean() * 100:.2f}% of tile), "
         f"{len(deposits)} deposits ({deposit_mask.mean() * 100:.2f}%)"
@@ -263,7 +308,8 @@ def main() -> None:
 
     bg_vmin, bg_vmax = np.percentile(background[valid], [2, 98]) if valid.any() else (0, 1)
     _, im = image_panel(
-        gs[1, 0], background, f"Gaussian background (sigma = {radius:g} m = {sigma_px:.0f} px)",
+        gs[1, 0], background,
+        f"{bg_label} Gaussian background (sigma = {radius:g} m = {sigma_px:.0f} px)",
         cmap="terrain", vmin=bg_vmin, vmax=bg_vmax,
     )
     fig.colorbar(im, ax=fig.axes[-1], fraction=0.046, pad=0.02, label="m")
@@ -277,7 +323,7 @@ def main() -> None:
 
     _, im = image_panel(
         gs[1, 2], band4, f"band 4, local_relief mode (what the model sees)\n"
-        f"0 = {lo:+.2f} m, 255 = {hi:+.2f} m", cmap="gray", vmin=0, vmax=255,
+        f"{scale_label}: 0 = {lo:+.2f} m, 255 = {hi:+.2f} m", cmap="gray", vmin=0, vmax=255,
     )
     fig.colorbar(im, ax=fig.axes[-1], fraction=0.046, pad=0.02)
 
@@ -297,8 +343,9 @@ def main() -> None:
     ax_bot = fig.add_subplot(gs[3, :2], sharex=ax_top)
     ax_bot.plot(x, relief[row, c0:c1], color="tab:red", lw=0.8, label="relief")
     ax_bot.axhline(0, color="k", lw=0.5)
-    ax_bot.axhline(hi, color="gray", ls="--", lw=0.8, label="p98 (band 4 = 255)")
-    ax_bot.axhline(lo, color="gray", ls=":", lw=0.8, label="p2 (band 4 = 0)")
+    guide = "asinh linear range" if args.relief_scale == "asinh" else "p2/p98 (band 4 = 0/255)"
+    ax_bot.axhline(guide_hi, color="gray", ls="--", lw=0.8, label=guide)
+    ax_bot.axhline(guide_lo, color="gray", ls="--", lw=0.8)
     ax_bot.fill_between(x, 0, 1, where=in_boulder, transform=ax_bot.get_xaxis_transform(),
                         color="gold", alpha=0.3)
     ax_bot.set_ylabel("relief (m)")
@@ -315,8 +362,8 @@ def main() -> None:
     if boulder_relief.size:
         ax_hist.hist(boulder_relief, bins=bins, density=True, alpha=0.6, color="gold",
                      label="annotated boulder pixels")
-    ax_hist.axvline(lo, color="gray", ls=":")
-    ax_hist.axvline(hi, color="gray", ls="--")
+    ax_hist.axvline(guide_lo, color="gray", ls="--")
+    ax_hist.axvline(guide_hi, color="gray", ls="--")
     ax_hist.set_xlabel("relief (m), whole tile")
     ax_hist.set_title("relief separability", fontsize=11)
     ax_hist.legend(fontsize=9)
@@ -324,21 +371,24 @@ def main() -> None:
     if extra_row:
         sub = gs[4, :].subgridspec(1, len(radii), wspace=0.08)
         for i, r in enumerate(radii):
-            r_lo, r_hi = np.percentile(reliefs[r], [2, 98])
+            r_lo, r_hi = band_limits(reliefs[r])
             image_panel(
-                sub[0, i], relief_to_uint8(reliefs[r]),
+                sub[0, i], to_band(reliefs[r]),
                 f"band 4, sigma = {r:g} m ({r_lo:+.2f} .. {r_hi:+.2f} m)", cmap="gray",
                 vmin=0, vmax=255,
             )
 
     warn = f"   WARNING: {nodata.mean() * 100:.0f}% DSM nodata (red outline)" if nodata.any() else ""
     fig.suptitle(
-        f"local_relief diagnostic: {args.year} tile {args.tile_key}, pixel {px * 100:.1f} cm{warn}",
+        f"local_relief diagnostic: {args.year} tile {args.tile_key}, pixel {px * 100:.1f} cm, "
+        f"{bg_label} background, {scale_label}{warn}",
         fontsize=14,
         y=0.995,
     )
 
-    suffix = f"_crop{c0}_{r0}_{c1 - c0}" if args.crop else ""
+    suffix = "_full" if args.relief_background == "full" else ""
+    suffix += "_asinh" if args.relief_scale == "asinh" else ""
+    suffix += f"_crop{c0}_{r0}_{c1 - c0}" if args.crop else ""
     out = args.output or Path(
         f"segmentation/visualizations/local_relief/{args.year}_{args.tile_key}{suffix}.png"
     )

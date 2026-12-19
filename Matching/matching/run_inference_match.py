@@ -57,9 +57,9 @@ def elevation_to_uint8(dem: np.ndarray) -> np.ndarray:
     finite = dem[np.isfinite(dem)]
     if finite.size == 0:
         return np.zeros(dem.shape, dtype=np.uint8)
-    fill = float(np.nanmedian(finite))
+    lo, hi = np.percentile(finite, [2, 98])
+    fill = float(np.median(finite))
     dem = np.where(np.isfinite(dem), dem, fill)
-    lo, hi = np.percentile(dem, [2, 98])
     scaled = (dem - lo) / max(hi - lo, 1e-6)
     return np.clip(scaled * 255.0, 0, 255).astype(np.uint8)
 
@@ -78,7 +78,7 @@ def build_aligned_4band_window(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     rgb = np.zeros((3, height, width), dtype=np.uint8)
-    dem = np.zeros((height, width), dtype=np.float32)
+    dem = np.full((height, width), np.nan, dtype=np.float32)
 
     with rasterio.open(ortho_path) as ortho:
         for i in range(1, 4):
@@ -98,8 +98,10 @@ def build_aligned_4band_window(
             destination=dem,
             src_transform=dsm.transform,
             src_crs=dsm.crs,
+            src_nodata=dsm.nodata,
             dst_transform=dst_transform,
             dst_crs=dst_crs,
+            dst_nodata=np.nan,
             resampling=Resampling.bilinear,
         )
 
@@ -292,15 +294,17 @@ def build_native_4band(
         crs = src.crs
         rgb = src.read([1, 2, 3])
 
-    dem = np.zeros((height, width), dtype=np.float32)
+    dem = np.full((height, width), np.nan, dtype=np.float32)
     with rasterio.open(dsm_path) as dsm:
         reproject(
             source=rasterio.band(dsm, 1),
             destination=dem,
             src_transform=dsm.transform,
             src_crs=dsm.crs,
+            src_nodata=dsm.nodata,
             dst_transform=transform,
             dst_crs=crs,
+            dst_nodata=np.nan,
             resampling=Resampling.bilinear,
         )
     dsm_u8 = elevation_to_uint8(dem)

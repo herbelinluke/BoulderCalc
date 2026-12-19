@@ -300,7 +300,7 @@ def compute_descriptors(
 
     # Slope from height grid
     hg = rec.height_grid
-    if hg.size > 4 and np.isfinite(hg).sum() > 4:
+    if min(hg.shape) >= 2 and np.isfinite(hg).sum() > 4:
         filled = np.nan_to_num(hg, nan=0.0)
         gy, gx = np.gradient(filled, rec.grid_res)
         slope_deg = np.degrees(np.arctan(np.sqrt(gx * gx + gy * gy)))
