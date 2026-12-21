@@ -1,0 +1,36 @@
+{
+  "label": "test",
+  "checkpoint": "C:\\bp\\segmentation\\training_run_geo_stratified_coastal_rgb_drop_deposits_balanced\\model_best.pth",
+  "dataset": "boulder_test",
+  "annotation_file": "C:\\bp\\segmentation\\coco_geo_stratified_coastal_drop_deposits_aug_balanced\\testing_annotations.json",
+  "metrics": {
+    "bbox": {
+      "AP": 33.833031741519925,
+      "AP50": 50.028039909984734,
+      "AP75": 42.7551022111649,
+      "APs": 0.0,
+      "APm": 35.47911417090377,
+      "APl": 25.255681818181824,
+      "AR1": 9.213483146067416,
+      "AR10": 41.01123595505617,
+      "AR100": 60.0,
+      "ARs": 0.0,
+      "ARm": 62.31707317073171,
+      "ARl": 57.49999999999999
+    },
+    "segm": {
+      "AP": 37.943553694102356,
+      "AP50": 50.110036428726055,
+      "AP75": 47.85208353919248,
+      "APs": 0.0,
+      "APm": 39.50181745007767,
+      "APl": 47.09099772456023,
+      "AR1": 9.887640449438202,
+      "AR10": 44.606741573033716,
+      "AR100": 64.9438202247191,
+      "ARs": 0.0,
+      "ARm": 66.95121951219512,
+      "ARl": 72.5
+    }
+  }
+}

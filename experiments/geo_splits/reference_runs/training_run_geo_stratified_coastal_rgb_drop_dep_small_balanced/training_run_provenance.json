@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "kind": "training_run",
+  "created_utc": "2026-07-29T21:22:15+00:00",
+  "tool": "train_boulder_local.py",
+  "command": [
+    "C:\\bp\\BoulderCalculator\\scripts\\train_boulder_local.py",
+    "--dataset-dir",
+    "C:\\bp\\segmentation\\coco_geo_stratified_coastal_drop_dep_small_aug_balanced",
+    "--output-dir",
+    "C:\\bp\\segmentation\\training_run_geo_stratified_coastal_rgb_drop_dep_small_balanced",
+    "--no-rich-aug",
+    "--max-iter",
+    "5000",
+    "--batch-size",
+    "1",
+    "--image-size",
+    "2000",
+    "--checkpoint-period",
+    "1000",
+    "--eval-period",
+    "500",
+    "--num-workers",
+    "2",
+    "--device",
+    "cuda",
+    "--early-stop-patience-iters",
+    "1000",
+    "--early-stop-metric",
+    "segm/AP"
+  ],
+  "cwd": "C:\\bp",
+  "output_dir": "C:\\bp\\segmentation\\training_run_geo_stratified_coastal_rgb_drop_dep_small_balanced",
+  "flags": {
+    "four_band": false,
+    "rich_aug": false,
+    "no_rich_aug": true,
+    "max_iter": 5000,
+    "batch_size": 1,
+    "num_workers": 2,
+    "device": "cuda",
+    "image_size": 2000,
+    "no_eval": false,
+    "resume": false,
+    "weights": null,
+    "checkpoint_period": 1000,
+    "eval_period": 500,
+    "early_stop_patience_iters": 1000,
+    "early_stop_metric": "segm/AP",
+    "pixel_mean": [
+      103.53,
+      116.28,
+      123.675
+    ],
+    "pixel_std": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "parents": [
+    {
+      "path": "C:\\bp\\segmentation\\coco_geo_stratified_coastal_drop_dep_small_aug_balanced",
+      "provenance_file": "dataset_provenance.json",
+      "parent_tool": "resample_coco_train.py",
+      "parent_flags": {
+        "positive_oversample": 1.5,
+        "keep_deposit": 0.15,
+        "keep_hilly": 0.15,
+        "keep_empty_coast": 0.3,
+        "keep_empty_other": 0.15,
+        "hilly_row_max": 6,
+        "seed": 42,
+        "link_mode": "hard",
+        "tile_extents": null,
+        "audit_dir": "C:\\bp\\segmentation\\resample_audits_stratified_coastal\\D_rgb_drop_dep_small"
+      },
+      "parent_kind": "coco_dataset"
+    }
+  ],
+  "dataset_dir": "C:\\bp\\segmentation\\coco_geo_stratified_coastal_drop_dep_small_aug_balanced",
+  "dataset_summary": {
+    "train": {
+      "images": 1056,
+      "annotations": 7273,
+      "trainable": 6250,
+      "crowd_ignore": 1023
+    },
+    "valid": {
+      "images": 24,
+      "annotations": 130,
+      "trainable": 101,
+      "crowd_ignore": 29
+    },
+    "test": {
+      "images": 30,
+      "annotations": 119,
+      "trainable": 89,
+      "crowd_ignore": 30
+    }
+  },
+  "metrics_valid": {
+    "bbox": {
+      "AP": 39.116924650615104,
+      "AP50": 56.54125034263862,
+      "AP75": 47.68723813181676,
+      "APs": 0.0,
+      "APm": 41.122549462850486,
+      "APl": 35.89470852119536,
+      "AR1": 5.247524752475248,
+      "AR10": 36.53465346534654,
+      "AR100": 63.26732673267327,
+      "ARs": 0.0,
+      "ARm": 65.76086956521739,
+      "ARl": 56.666666666666664
+    },
+    "segm": {
+      "AP": 40.81259115081969,
+      "AP50": 56.97368124645013,
+      "AP75": 53.95027454695389,
+      "APs": 0.0,
+      "APm": 42.54665160365532,
+      "APl": 49.996778249253495,
+      "AR1": 5.247524752475248,
+      "AR10": 37.32673267326733,
+      "AR100": 64.75247524752476,
+      "ARs": 0.0,
+      "ARm": 67.17391304347827,
+      "ARl": 60.0
+    }
+  },
+  "metrics_valid_updated_utc": "2026-07-29T22:26:58+00:00",
+  "metrics_test": {
+    "label": "test",
+    "checkpoint": "C:\\bp\\segmentation\\training_run_geo_stratified_coastal_rgb_drop_dep_small_balanced\\model_best.pth",
+    "dataset": "boulder_test",
+    "annotation_file": "C:\\bp\\segmentation\\coco_geo_stratified_coastal_drop_dep_small_aug_balanced\\testing_annotations.json",
+    "metrics": {
+      "bbox": {
+        "AP": 30.979285050453946,
+        "AP50": 44.4754444874787,
+        "AP75": 37.55431971969514,
+        "APs": 0.0,
+        "APm": 32.76181684276074,
+        "APl": 24.411972709876032,
+        "AR1": 9.887640449438202,
+        "AR10": 42.80898876404493,
+        "AR100": 61.01123595505618,
+        "ARs": 0.0,
+        "ARm": 63.53658536585366,
+        "ARl": 55.00000000000001
+      },
+      "segm": {
+        "AP": 34.05802987425358,
+        "AP50": 44.35996252557194,
+        "AP75": 41.98487943997756,
+        "APs": 0.0,
+        "APm": 35.73059790956112,
+        "APl": 48.91319008061797,
+        "AR1": 10.224719101123595,
+        "AR10": 46.17977528089888,
+        "AR100": 64.60674157303372,
+        "ARs": 0.0,
+        "ARm": 66.70731707317073,
+        "ARl": 70.0
+      }
+    }
+  },
+  "metrics_test_updated_utc": "2026-07-29T22:30:24+00:00",
+  "metrics_valid_at_best": {
+    "label": "valid_at_best",
+    "checkpoint": "C:\\bp\\segmentation\\training_run_geo_stratified_coastal_rgb_drop_dep_small_balanced\\model_best.pth",
+    "metrics": {
+      "bbox": {
+        "AP": 39.09539137559835,
+        "AP50": 56.61348374886196,
+        "AP75": 47.764284579925764,
+        "APs": 0.0,
+        "APm": 41.10203261571513,
+        "APl": 35.89470852119536,
+        "AR1": 5.247524752475248,
+        "AR10": 36.43564356435643,
+        "AR100": 63.16831683168317,
+        "ARs": 0.0,
+        "ARm": 65.65217391304348,
+        "ARl": 56.666666666666664
+      },
+      "segm": {
+        "AP": 40.877481811425035,
+        "AP50": 57.04588793128181,
+        "AP75": 54.02468003950385,
+        "APs": 0.0,
+        "APm": 42.60791366104651,
+        "APl": 49.996778249253495,
+        "AR1": 5.247524752475248,
+        "AR10": 37.32673267326733,
+        "AR100": 64.75247524752476,
+        "ARs": 0.0,
+        "ARm": 67.17391304347827,
+        "ARl": 60.0
+      }
+    }
+  },
+  "metrics_valid_at_best_updated_utc": "2026-07-29T22:30:24+00:00"
+}

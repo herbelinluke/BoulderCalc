@@ -45,6 +45,10 @@ from matching.surface3d import (  # noqa: E402
 )
 
 PIPELINE_COLS = ["match_score", "match_stage"]
+EXTRA_LABEL_DBS = [
+    LABEL_DBS[2].parent.parent / "local_twin_review" / "eval" / "match_labels.json",
+    LABEL_DBS[2].parent.parent / "unlabeled_local_review" / "eval" / "match_labels.json",
+]
 SEARCH_RADIUS = 200.0
 
 
@@ -98,6 +102,8 @@ def main() -> None:
                         help="PIPELINE_OUTDIR:SCORE_THRESH (repeatable)")
     parser.add_argument("--outdir", type=Path, required=True)
     parser.add_argument("--min-iou", type=float, default=0.3)
+    parser.add_argument("--keep-confirmed-rocks", action="store_true",
+                        help="Also review pairs where either rock already has a confirmed partner")
     args = parser.parse_args()
 
     gt = {y: filter_boulder_class(load_polygons(GT[y])) for y in (24, 25)}
@@ -107,16 +113,25 @@ def main() -> None:
         parts.append(candidates_from_run(Path(path).resolve(), float(thresh), gt, args.min_iou))
     cand = pd.concat(parts, ignore_index=True)
 
-    labels = load_eye_labels(LABEL_DBS)
+    label_dbs = [p for p in LABEL_DBS + EXTRA_LABEL_DBS if p.exists()]
+    labels = load_eye_labels(label_dbs)
     labeled = set(zip(labels["before_fid"], labels["after_fid"]))
     prior_label = {}
-    for path in LABEL_DBS:
+    confirmed_before, confirmed_after = set(), set()
+    for path in label_dbs:
         for rec in load_labels_db(path)["labels"].values():
             pair = (rec.get("before_fid"), rec.get("after_fid"))
             if rec.get("label") and pair not in prior_label:
                 prior_label[pair] = f"{rec['label']}/{rec.get('reason') or ''}"
+            if rec.get("label") == "confirmed_match":
+                confirmed_before.add(pair[0])
+                confirmed_after.add(pair[1])
     n_all = cand[["before_fid", "after_fid"]].drop_duplicates().shape[0]
     cand = cand[[(b, a) not in labeled for b, a in zip(cand["before_fid"], cand["after_fid"])]]
+    n_unlabeled = cand[["before_fid", "after_fid"]].drop_duplicates().shape[0]
+    if not args.keep_confirmed_rocks:
+        cand = cand[[b not in confirmed_before and a not in confirmed_after
+                     for b, a in zip(cand["before_fid"], cand["after_fid"])]]
     cand = cand.sort_values("pipeline_match_score", ascending=False)
     found_in = cand.groupby(["before_fid", "after_fid"])["run"].apply(lambda s: ",".join(sorted(set(s))))
     cand = cand.drop_duplicates(["before_fid", "after_fid"]).set_index(["before_fid", "after_fid"])
@@ -183,7 +198,9 @@ def main() -> None:
         "before_dsm": str(DSM[24]), "after_dsm": str(DSM[25]),
         "match_runs": args.match_run, "min_iou_det_gt": args.min_iou,
         "gt_pairs_from_pipeline": int(n_all),
-        "already_labeled_skipped": int(n_all - len(matches)),
+        "already_labeled_skipped": int(n_all - n_unlabeled),
+        "confirmed_rock_skipped": int(n_unlabeled - len(matches)),
+        "label_dbs": [str(p) for p in label_dbs],
         "n_candidates": int(len(matches)),
         "n_matches": int(len(matches)),
     }

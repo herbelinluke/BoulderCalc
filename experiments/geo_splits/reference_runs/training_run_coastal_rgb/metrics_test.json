@@ -1,0 +1,36 @@
+{
+  "label": "test",
+  "checkpoint": "D:\\REU 2026\\segmentation\\training_run_geo_stratified_coastal_rgb\\model_best.pth",
+  "dataset": "boulder_test",
+  "annotation_file": "D:\\REU 2026\\segmentation\\coco_geo_stratified_coastal_aug\\testing_annotations.json",
+  "metrics": {
+    "bbox": {
+      "AP": 31.10845160162969,
+      "AP50": 49.60977706784234,
+      "AP75": 32.21605027782823,
+      "APs": 0.0,
+      "APm": 32.9705786404187,
+      "APl": 21.45424198658024,
+      "AR1": 9.101123595505618,
+      "AR10": 37.07865168539326,
+      "AR100": 56.516853932584276,
+      "ARs": 0.0,
+      "ARm": 58.90243902439024,
+      "ARl": 50.0
+    },
+    "segm": {
+      "AP": 35.029199693151305,
+      "AP50": 47.76706976040641,
+      "AP75": 44.850473775852706,
+      "APs": 0.0,
+      "APm": 36.57944568949346,
+      "APl": 40.74280999528524,
+      "AR1": 9.887640449438202,
+      "AR10": 41.12359550561798,
+      "AR100": 62.35955056179774,
+      "ARs": 0.0,
+      "ARm": 64.26829268292683,
+      "ARl": 70.0
+    }
+  }
+}
